@@ -15,6 +15,7 @@ use Throwable;
 use ZiadAbdelati\PangolinSync\Services\PangolinSyncService;
 use ZiadAbdelati\PangolinSync\Support\EggTagResolver;
 use ZiadAbdelati\PangolinSync\Support\NodeSiteResolver;
+use ZiadAbdelati\PangolinSync\Support\PangolinEndpoint;
 
 class PangolinSyncPlugin implements HasPluginSettings, Plugin
 {
@@ -55,7 +56,7 @@ class PangolinSyncPlugin implements HasPluginSettings, Plugin
             'org_id' => config('pangolin-sync.org_id'),
             'site_id' => config('pangolin-sync.site_id'),
             'node_site_map' => NodeSiteResolver::toFormState(config('pangolin-sync.node_site_map')),
-            'domain_suffix' => config('pangolin-sync.domain_suffix'),
+            'domain' => config('pangolin-sync.domain'),
             'egg_tag' => config('pangolin-sync.egg_tag', 'pangolin'),
             'default_protocol' => config('pangolin-sync.default_protocol', 'both'),
         ];
@@ -98,13 +99,13 @@ class PangolinSyncPlugin implements HasPluginSettings, Plugin
                 ->keyLabel(trans('pangolin-sync::strings.settings.node_id_label'))
                 ->valueLabel(trans('pangolin-sync::strings.settings.site_id_label'))
                 ->default(fn () => NodeSiteResolver::toFormState(config('pangolin-sync.node_site_map'))),
-            TextInput::make('domain_suffix')
-                ->label(trans('pangolin-sync::strings.settings.domain_suffix'))
-                ->helperText(trans('pangolin-sync::strings.settings.domain_suffix_help'))
-                ->placeholder('.play.example.com')
+            TextInput::make('domain')
+                ->label(trans('pangolin-sync::strings.settings.domain'))
+                ->helperText(trans('pangolin-sync::strings.settings.domain_help'))
+                ->placeholder('play.example.com')
                 ->required()
-                ->regex('/^\.?[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/i')
-                ->default(fn () => config('pangolin-sync.domain_suffix')),
+                ->regex('/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/i')
+                ->default(fn () => config('pangolin-sync.domain')),
             TextInput::make('egg_tag')
                 ->label(trans('pangolin-sync::strings.settings.egg_tag'))
                 ->helperText(trans('pangolin-sync::strings.settings.egg_tag_help'))
@@ -136,9 +137,7 @@ class PangolinSyncPlugin implements HasPluginSettings, Plugin
             is_array($data['node_site_map'] ?? null) ? $data['node_site_map'] : [],
         );
 
-        $suffix = ltrim(trim((string) ($data['domain_suffix'] ?? '')), '.');
-        $suffix = $suffix !== '' ? '.' . $suffix : '';
-
+        $domain = PangolinEndpoint::normalizeDomain((string) ($data['domain'] ?? ''));
         $eggTag = EggTagResolver::normalizeTag((string) ($data['egg_tag'] ?? ''));
         $defaultProtocol = strtolower(trim((string) ($data['default_protocol'] ?? 'both')));
         if (!in_array($defaultProtocol, ['both', 'tcp', 'udp'], true)) {
@@ -151,7 +150,7 @@ class PangolinSyncPlugin implements HasPluginSettings, Plugin
             'PANGOLIN_ORG_ID' => $orgId,
             'PANGOLIN_SITE_ID' => $siteId !== null ? (string) $siteId : '',
             'PANGOLIN_NODE_SITE_MAP' => $nodeSiteMap,
-            'PANGOLIN_DOMAIN_SUFFIX' => $suffix,
+            'PANGOLIN_DOMAIN' => $domain,
             'PANGOLIN_EGG_TAG' => $eggTag,
             'PANGOLIN_DEFAULT_PROTOCOL' => $defaultProtocol,
         ]);
@@ -168,7 +167,7 @@ class PangolinSyncPlugin implements HasPluginSettings, Plugin
             'pangolin-sync.org_id' => $orgId,
             'pangolin-sync.site_id' => $siteId,
             'pangolin-sync.node_site_map' => $nodeSiteMap,
-            'pangolin-sync.domain_suffix' => $suffix,
+            'pangolin-sync.domain' => $domain,
             'pangolin-sync.egg_tag' => $eggTag,
             'pangolin-sync.default_protocol' => $defaultProtocol,
         ]);

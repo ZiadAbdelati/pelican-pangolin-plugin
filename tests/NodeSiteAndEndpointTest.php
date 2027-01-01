@@ -27,26 +27,27 @@ final class NodeSiteAndEndpointTest extends TestCase
 
     public function test_validates_allocations(): void
     {
-        $this->assertTrue(PangolinEndpoint::isValidAllocation('10.0.0.10', 8211));
-        $this->assertTrue(PangolinEndpoint::isValidAllocation('fd00::10', 8211));
+        $this->assertTrue(PangolinEndpoint::isValidAllocation('10.0.0.10', 7000));
+        $this->assertTrue(PangolinEndpoint::isValidAllocation('fd00::10', 7000));
 
-        $this->assertFalse(PangolinEndpoint::isValidAllocation('0.0.0.0', 8211));
-        $this->assertFalse(PangolinEndpoint::isValidAllocation('::', 8211));
-        $this->assertFalse(PangolinEndpoint::isValidAllocation('', 8211));
+        $this->assertFalse(PangolinEndpoint::isValidAllocation('0.0.0.0', 7000));
+        $this->assertFalse(PangolinEndpoint::isValidAllocation('::', 7000));
+        $this->assertFalse(PangolinEndpoint::isValidAllocation('', 7000));
         $this->assertFalse(PangolinEndpoint::isValidAllocation('10.0.0.10', 0));
         $this->assertFalse(PangolinEndpoint::isValidAllocation('10.0.0.10', 70000));
         $this->assertFalse(PangolinEndpoint::isValidAllocation('10.0.0.10', null));
     }
 
-    public function test_builds_fqdn_connect_address_and_resource_name(): void
+    public function test_normalizes_domain_and_builds_connect_address_and_resource_name(): void
     {
-        $this->assertSame('palworld.play.example.com', PangolinEndpoint::buildFqdn('PalWorld', '.play.example.com'));
-        $this->assertSame('palworld.play.example.com', PangolinEndpoint::buildFqdn('palworld', 'play.example.com'));
-        $this->assertSame('palworld.play.example.com:8211', PangolinEndpoint::buildConnectAddress('palworld', '.play.example.com', 8211));
-        $this->assertSame('palworld.play.example.com (UDP 8211)', PangolinEndpoint::buildResourceName('palworld.play.example.com', 'udp', 8211));
+        $this->assertSame('play.example.com', PangolinEndpoint::normalizeDomain('.Play.Example.com.'));
+        $this->assertSame('play.example.com', PangolinEndpoint::normalizeDomain('https://play.example.com/path'));
+        $this->assertSame('play.example.com:7000', PangolinEndpoint::buildConnectAddress('play.example.com', 7000));
+        $this->assertSame(':7000', PangolinEndpoint::buildConnectAddress('', 7000));
+        $this->assertSame('Palworld Survival (UDP 7000)', PangolinEndpoint::buildResourceName('Palworld Survival', 'udp', 7000));
 
-        $longHost = str_repeat('a', 300);
-        $name = PangolinEndpoint::buildResourceName($longHost, 'tcp', 25565);
+        $longName = str_repeat('a', 300);
+        $name = PangolinEndpoint::buildResourceName($longName, 'tcp', 25565);
         $this->assertLessThanOrEqual(255, strlen($name));
         $this->assertStringEndsWith(' (TCP 25565)', $name);
     }

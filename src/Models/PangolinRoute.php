@@ -2,6 +2,7 @@
 
 namespace ZiadAbdelati\PangolinSync\Models;
 
+use App\Models\Allocation;
 use App\Models\Server;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -15,8 +16,8 @@ use ZiadAbdelati\PangolinSync\Support\PangolinEndpoint;
 /**
  * @property int $id
  * @property int $server_id
- * @property string $name
- * @property int|null $proxy_port
+ * @property int $allocation_id
+ * @property bool $enabled
  * @property int|null $tcp_resource_id
  * @property int|null $tcp_target_id
  * @property int|null $udp_resource_id
@@ -25,12 +26,13 @@ use ZiadAbdelati\PangolinSync\Support\PangolinEndpoint;
  * @property string|null $synced_protocols
  * @property string|null $last_error
  * @property Server $server
- * @property-read string $fqdn
+ * @property Allocation|null $allocation
+ * @property-read int|null $effective_port
  * @property-read string $connect_address
- * @property-read int|null $effective_proxy_port
+ * @property-read bool $is_primary
  * @property-read string $protocols_label
  */
-class PangolinSubdomain extends Model
+class PangolinRoute extends Model
 {
     /**
      * Allows interactive UI actions to run sync synchronously and surface
@@ -40,13 +42,14 @@ class PangolinSubdomain extends Model
 
     protected $fillable = [
         'server_id',
-        'name',
-        'proxy_port',
+        'allocation_id',
+        'enabled',
     ];
 
     protected $casts = [
         'server_id' => 'integer',
-        'proxy_port' => 'integer',
+        'allocation_id' => 'integer',
+        'enabled' => 'boolean',
         'tcp_resource_id' => 'integer',
         'tcp_target_id' => 'integer',
         'udp_resource_id' => 'integer',
@@ -56,30 +59,30 @@ class PangolinSubdomain extends Model
 
     protected static function booted(): void
     {
-        static::saved(function (self $subdomain): void {
-            if ($subdomain->skipAutoSync) {
+        static::saved(function (self $route): void {
+            if ($route->skipAutoSync) {
                 return;
             }
 
-            $id = $subdomain->id;
+            $id = $route->id;
 
             DB::afterCommit(static function () use ($id): void {
                 try {
                     app(PangolinSyncService::class)->syncById($id);
                 } catch (Throwable $e) {
-                    Log::error('[pangolin-sync] sync failed: ' . $e->getMessage(), ['subdomain_id' => $id]);
+                    Log::error('[pangolin-sync] sync failed: ' . $e->getMessage(), ['route_id' => $id]);
                     report($e);
                 }
             });
         });
 
-        static::deleted(function (self $subdomain): void {
-            if ($subdomain->skipAutoSync) {
+        static::deleted(function (self $route): void {
+            if ($route->skipAutoSync) {
                 return;
             }
 
-            $tcpId = $subdomain->tcp_resource_id;
-            $udpId = $subdomain->udp_resource_id;
+            $tcpId = $route->tcp_resource_id;
+            $udpId = $route->udp_resource_id;
 
             if ($tcpId === null && $udpId === null) {
                 return;
@@ -104,36 +107,34 @@ class PangolinSubdomain extends Model
         return $this->belongsTo(Server::class);
     }
 
-    public function getFqdnAttribute(): string
+    public function allocation(): BelongsTo
     {
-        return PangolinEndpoint::buildFqdn(
-            $this->name,
-            (string) config('pangolin-sync.domain_suffix'),
-        );
+        return $this->belongsTo(Allocation::class);
     }
 
-    public function getEffectiveProxyPortAttribute(): ?int
+    public function getEffectivePortAttribute(): ?int
     {
-        if ($this->proxy_port !== null) {
-            return $this->proxy_port;
+        $port = $this->allocation?->port;
+
+        if ($port !== null) {
+            return (int) $port;
         }
 
-        if ($this->synced_proxy_port !== null) {
-            return $this->synced_proxy_port;
-        }
-
-        $port = $this->server?->allocation?->port;
-
-        return $port !== null ? (int) $port : null;
+        return $this->synced_proxy_port;
     }
 
     public function getConnectAddressAttribute(): string
     {
         return PangolinEndpoint::buildConnectAddress(
-            $this->name,
-            (string) config('pangolin-sync.domain_suffix'),
-            $this->effective_proxy_port,
+            (string) config('pangolin-sync.domain'),
+            $this->effective_port,
         );
+    }
+
+    public function getIsPrimaryAttribute(): bool
+    {
+        return $this->server !== null
+            && (int) $this->server->allocation_id === (int) $this->allocation_id;
     }
 
     public function getProtocolsLabelAttribute(): string

@@ -2,6 +2,7 @@
 
 namespace ZiadAbdelati\PangolinSync\Services;
 
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Throwable;
@@ -21,6 +22,20 @@ class PangolinSyncService
             apiKey: (string) config('pangolin-sync.api_key'),
             transport: $this->transport,
         );
+    }
+
+    public function isConfigured(): bool
+    {
+        $apiUrl = trim((string) config('pangolin-sync.api_url'));
+        $apiKey = trim((string) config('pangolin-sync.api_key'));
+        $orgId = trim((string) config('pangolin-sync.org_id'));
+        $siteId = config('pangolin-sync.site_id');
+        $nodeMap = NodeSiteResolver::parseMap(config('pangolin-sync.node_site_map'));
+
+        return $apiUrl !== ''
+            && $apiKey !== ''
+            && $orgId !== ''
+            && (($siteId !== null && (int) $siteId > 0) || $nodeMap !== []);
     }
 
     /**
@@ -58,52 +73,80 @@ class PangolinSyncService
     }
 
     /**
-     * Reconcile a single subdomain row by ID.
+     * Reconcile a single route row by ID.
      *
-     * Reads the primary allocation, node, and egg tags via the query builder
-     * (immune to Filament tenant scoping, just like GateSyncService).
+     * When `enabled` is true, creates/updates the Pangolin raw TCP/UDP resources
+     * and targets. When `enabled` is false, deletes any remote Pangolin resources
+     * so the port is freed while keeping the route row disabled.
      *
      * @return array{
      *     tcp_resource_id: int|null,
      *     tcp_target_id: int|null,
      *     udp_resource_id: int|null,
      *     udp_target_id: int|null,
-     *     synced_proxy_port: int,
-     *     synced_protocols: string,
+     *     synced_proxy_port: int|null,
+     *     synced_protocols: string|null,
      * }
      */
-    public function syncById(int $subdomainId): array
+    public function syncById(int $routeId): array
     {
-        $row = DB::table('pangolin_subdomains')
-            ->join('servers', 'servers.id', '=', 'pangolin_subdomains.server_id')
-            ->leftJoin('allocations', 'allocations.id', '=', 'servers.allocation_id')
+        $row = DB::table('pangolin_routes')
+            ->join('servers', 'servers.id', '=', 'pangolin_routes.server_id')
+            ->leftJoin('allocations', 'allocations.id', '=', 'pangolin_routes.allocation_id')
             ->leftJoin('eggs', 'eggs.id', '=', 'servers.egg_id')
-            ->where('pangolin_subdomains.id', $subdomainId)
+            ->where('pangolin_routes.id', $routeId)
             ->first([
-                'pangolin_subdomains.id',
-                'pangolin_subdomains.server_id',
-                'pangolin_subdomains.name',
-                'pangolin_subdomains.proxy_port',
-                'pangolin_subdomains.tcp_resource_id',
-                'pangolin_subdomains.tcp_target_id',
-                'pangolin_subdomains.udp_resource_id',
-                'pangolin_subdomains.udp_target_id',
-                'pangolin_subdomains.synced_protocols',
+                'pangolin_routes.id',
+                'pangolin_routes.server_id',
+                'pangolin_routes.allocation_id',
+                'pangolin_routes.enabled',
+                'pangolin_routes.tcp_resource_id',
+                'pangolin_routes.tcp_target_id',
+                'pangolin_routes.udp_resource_id',
+                'pangolin_routes.udp_target_id',
+                'pangolin_routes.synced_protocols',
+                'servers.name as server_name',
                 'servers.node_id',
+                'allocations.server_id as allocation_server_id',
                 'allocations.ip as allocation_ip',
                 'allocations.port as allocation_port',
                 'eggs.tags as egg_tags',
             ]);
 
         if ($row === null) {
-            throw new PangolinApiException("Pangolin subdomain #{$subdomainId} no longer exists.");
+            throw new PangolinApiException("Pangolin route #{$routeId} no longer exists.");
         }
 
+        $tcpId = $row->tcp_resource_id !== null ? (int) $row->tcp_resource_id : null;
+        $udpId = $row->udp_resource_id !== null ? (int) $row->udp_resource_id : null;
+
         try {
+            if (!(bool) $row->enabled) {
+                $this->deleteRemoteResources($tcpId, $udpId);
+
+                $cleared = [
+                    'tcp_resource_id' => null,
+                    'tcp_target_id' => null,
+                    'udp_resource_id' => null,
+                    'udp_target_id' => null,
+                    'synced_proxy_port' => null,
+                    'synced_protocols' => null,
+                ];
+
+                DB::table('pangolin_routes')
+                    ->where('id', $routeId)
+                    ->update($cleared + [
+                        'last_error' => null,
+                        'updated_at' => now(),
+                    ]);
+
+                return $cleared;
+            }
+
             $result = $this->reconcileRow($row);
 
-            DB::table('pangolin_subdomains')
-                ->where('id', $subdomainId)
+            DB::table('pangolin_routes')
+                ->where('id', $routeId)
                 ->update([
                     'tcp_resource_id' => $result['tcp_resource_id'],
                     'tcp_target_id' => $result['tcp_target_id'],
@@ -115,10 +158,10 @@ class PangolinSyncService
                     'updated_at' => now(),
                 ]);
 
-            Log::info('[pangolin-sync] synced server subdomain', [
-                'subdomain_id' => $subdomainId,
+            Log::info('[pangolin-sync] synced allocation route', [
+                'route_id' => $routeId,
                 'server_id' => $row->server_id,
-                'name' => $row->name,
+                'allocation_id' => $row->allocation_id,
                 'proxy_port' => $result['synced_proxy_port'],
                 'protocols' => $result['synced_protocols'],
                 'tcp_resource_id' => $result['tcp_resource_id'],
@@ -127,8 +170,8 @@ class PangolinSyncService
 
             return $result;
         } catch (Throwable $e) {
-            DB::table('pangolin_subdomains')
-                ->where('id', $subdomainId)
+            DB::table('pangolin_routes')
+                ->where('id', $routeId)
                 ->update([
                     'last_error' => mb_substr($e->getMessage(), 0, 1000),
                     'updated_at' => now(),
@@ -138,19 +181,209 @@ class PangolinSyncService
         }
     }
 
+    /**
+     * Automatically create and sync the primary allocation route for a server
+     * if its egg matches the configured Pangolin tag and no route row exists
+     * for its primary allocation yet.
+     *
+     * Respects an existing disabled row (`enabled = false`) so manual user
+     * toggles are never overwritten.
+     */
+    public function ensurePrimaryRouteForServer(int $serverId, bool $syncNow = true): ?int
+    {
+        if (!$this->isConfigured()) {
+            return null;
+        }
+
+        $server = DB::table('servers')
+            ->leftJoin('allocations', 'allocations.id', '=', 'servers.allocation_id')
+            ->leftJoin('eggs', 'eggs.id', '=', 'servers.egg_id')
+            ->where('servers.id', $serverId)
+            ->first([
+                'servers.id',
+                'servers.allocation_id',
+                'allocations.ip as allocation_ip',
+                'allocations.port as allocation_port',
+                'eggs.tags as egg_tags',
+            ]);
+
+        if ($server === null || $server->allocation_id === null) {
+            return null;
+        }
+
+        $eggTags = $this->decodeEggTags($server->egg_tags);
+        if (!EggTagResolver::matches($eggTags, (string) config('pangolin-sync.egg_tag', 'pangolin'))) {
+            return null;
+        }
+
+        $allocationIp = $server->allocation_ip !== null ? trim((string) $server->allocation_ip) : null;
+        $allocationPort = $server->allocation_port !== null ? (int) $server->allocation_port : null;
+
+        if (!PangolinEndpoint::isValidAllocation($allocationIp, $allocationPort)) {
+            return null;
+        }
+
+        $allocationId = (int) $server->allocation_id;
+        $existing = DB::table('pangolin_routes')
+            ->where('allocation_id', $allocationId)
+            ->first(['id', 'server_id', 'enabled', 'tcp_resource_id', 'udp_resource_id']);
+
+        if ($existing !== null) {
+            if ((int) $existing->server_id !== $serverId) {
+                DB::table('pangolin_routes')
+                    ->where('id', $existing->id)
+                    ->update([
+                        'server_id' => $serverId,
+                        'updated_at' => now(),
+                    ]);
+            }
+
+            if (
+                $syncNow
+                && (bool) $existing->enabled
+                && $existing->tcp_resource_id === null
+                && $existing->udp_resource_id === null
+            ) {
+                $this->syncById((int) $existing->id);
+            }
+
+            return (int) $existing->id;
+        }
+
+        $now = now();
+
+        try {
+            $routeId = (int) DB::table('pangolin_routes')->insertGetId([
+                'server_id' => $serverId,
+                'allocation_id' => $allocationId,
+                'enabled' => true,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+        } catch (QueryException) {
+            // Concurrent request already inserted the row for this allocation.
+            $existingId = DB::table('pangolin_routes')
+                ->where('allocation_id', $allocationId)
+                ->value('id');
+
+            return $existingId !== null ? (int) $existingId : null;
+        }
+
+        if ($syncNow) {
+            $this->syncById($routeId);
+        }
+
+        return $routeId;
+    }
+
+    /**
+     * Ensure the primary allocation route exists (if the egg is tagged) and
+     * reconcile all enabled routes belonging to the server.
+     */
     public function syncForServer(int $serverId): void
     {
-        $id = DB::table('pangolin_subdomains')
-            ->where('server_id', $serverId)
-            ->value('id');
+        $ensuredId = $this->ensurePrimaryRouteForServer($serverId, syncNow: false);
 
-        if ($id !== null) {
-            $this->syncById((int) $id);
+        $rows = DB::table('pangolin_routes')
+            ->where('server_id', $serverId)
+            ->orderBy('id')
+            ->get(['id', 'enabled', 'tcp_resource_id', 'udp_resource_id']);
+
+        foreach ($rows as $row) {
+            $routeId = (int) $row->id;
+            $needsSync = (bool) $row->enabled
+                || $row->tcp_resource_id !== null
+                || $row->udp_resource_id !== null
+                || $routeId === $ensuredId;
+
+            if (!$needsSync) {
+                continue;
+            }
+
+            $this->syncById($routeId);
         }
     }
 
     /**
-     * Delete remote Pangolin resources for a removed subdomain or deleted server.
+     * Sync an allocation when its IP or port changes.
+     */
+    public function syncForAllocation(int $allocationId, ?int $serverId): void
+    {
+        $row = DB::table('pangolin_routes')
+            ->where('allocation_id', $allocationId)
+            ->first(['id', 'enabled', 'tcp_resource_id', 'udp_resource_id']);
+
+        if ($row !== null) {
+            if ((bool) $row->enabled || $row->tcp_resource_id !== null || $row->udp_resource_id !== null) {
+                $this->syncById((int) $row->id);
+            }
+
+            return;
+        }
+
+        if ($serverId !== null) {
+            $isPrimary = DB::table('servers')
+                ->where('id', $serverId)
+                ->where('allocation_id', $allocationId)
+                ->exists();
+
+            if ($isPrimary) {
+                $this->ensurePrimaryRouteForServer($serverId);
+            }
+        }
+    }
+
+    /**
+     * Clean up a route and its remote Pangolin resources when an allocation is
+     * unassigned from its server or moved to a different server.
+     */
+    public function handleAllocationReassigned(int $allocationId, ?int $newServerId): void
+    {
+        $row = DB::table('pangolin_routes')
+            ->where('allocation_id', $allocationId)
+            ->first(['id', 'server_id', 'tcp_resource_id', 'udp_resource_id']);
+
+        if ($row === null) {
+            return;
+        }
+
+        if ($newServerId !== null && (int) $row->server_id === $newServerId) {
+            return;
+        }
+
+        $tcpId = $row->tcp_resource_id !== null ? (int) $row->tcp_resource_id : null;
+        $udpId = $row->udp_resource_id !== null ? (int) $row->udp_resource_id : null;
+
+        DB::table('pangolin_routes')->where('id', $row->id)->delete();
+
+        $this->deleteRemoteResources($tcpId, $udpId);
+    }
+
+    /**
+     * Re-sync existing routes and auto-provision primary routes for all servers
+     * using an egg whose tags were updated.
+     */
+    public function syncForEgg(int $eggId): void
+    {
+        $serverIds = DB::table('servers')
+            ->where('egg_id', $eggId)
+            ->pluck('id');
+
+        foreach ($serverIds as $serverId) {
+            try {
+                $this->syncForServer((int) $serverId);
+            } catch (Throwable $e) {
+                Log::error('[pangolin-sync] egg-tag resync failed: ' . $e->getMessage(), [
+                    'egg_id' => $eggId,
+                    'server_id' => (int) $serverId,
+                ]);
+                report($e);
+            }
+        }
+    }
+
+    /**
+     * Delete remote Pangolin resources for a removed/disabled route or deleted server.
      */
     public function deleteRemoteResources(?int $tcpResourceId, ?int $udpResourceId): void
     {
@@ -168,13 +401,21 @@ class PangolinSyncService
     }
 
     /**
-     * Reconcile every stored subdomain against Pangolin. Used on settings save.
+     * Ensure primary routes exist for all tagged servers and reconcile every
+     * active route against Pangolin. Used on settings save.
      *
      * @return array{total: int, synced: int, failed: int, errors: list<string>}
      */
     public function syncAll(): array
     {
-        $ids = DB::table('pangolin_subdomains')
+        $this->provisionMissingPrimaryRoutes();
+
+        $rows = DB::table('pangolin_routes')
+            ->where(function ($query): void {
+                $query->where('enabled', true)
+                    ->orWhereNotNull('tcp_resource_id')
+                    ->orWhereNotNull('udp_resource_id');
+            })
             ->orderBy('id')
             ->pluck('id');
 
@@ -182,23 +423,73 @@ class PangolinSyncService
         $failed = 0;
         $errors = [];
 
-        foreach ($ids as $id) {
+        foreach ($rows as $id) {
             try {
                 $this->syncById((int) $id);
                 $synced++;
             } catch (Throwable $e) {
                 $failed++;
                 $errors[] = $e->getMessage();
-                Log::error('[pangolin-sync] syncAll item failed: ' . $e->getMessage(), ['subdomain_id' => $id]);
+                Log::error('[pangolin-sync] syncAll item failed: ' . $e->getMessage(), ['route_id' => $id]);
             }
         }
 
         return [
-            'total' => $ids->count(),
+            'total' => $rows->count(),
             'synced' => $synced,
             'failed' => $failed,
             'errors' => $errors,
         ];
+    }
+
+    private function provisionMissingPrimaryRoutes(): void
+    {
+        if (!$this->isConfigured()) {
+            return;
+        }
+
+        $servers = DB::table('servers')
+            ->leftJoin('allocations', 'allocations.id', '=', 'servers.allocation_id')
+            ->leftJoin('eggs', 'eggs.id', '=', 'servers.egg_id')
+            ->leftJoin('pangolin_routes', 'pangolin_routes.allocation_id', '=', 'servers.allocation_id')
+            ->whereNull('pangolin_routes.id')
+            ->whereNotNull('servers.allocation_id')
+            ->get([
+                'servers.id',
+                'servers.allocation_id',
+                'allocations.ip as allocation_ip',
+                'allocations.port as allocation_port',
+                'eggs.tags as egg_tags',
+            ]);
+
+        $baseTag = (string) config('pangolin-sync.egg_tag', 'pangolin');
+        $now = now();
+
+        foreach ($servers as $server) {
+            $eggTags = $this->decodeEggTags($server->egg_tags);
+            if (!EggTagResolver::matches($eggTags, $baseTag)) {
+                continue;
+            }
+
+            $ip = $server->allocation_ip !== null ? trim((string) $server->allocation_ip) : null;
+            $port = $server->allocation_port !== null ? (int) $server->allocation_port : null;
+
+            if (!PangolinEndpoint::isValidAllocation($ip, $port)) {
+                continue;
+            }
+
+            try {
+                DB::table('pangolin_routes')->insert([
+                    'server_id' => (int) $server->id,
+                    'allocation_id' => (int) $server->allocation_id,
+                    'enabled' => true,
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ]);
+            } catch (QueryException) {
+                // Ignore race condition if inserted concurrently.
+            }
+        }
     }
 
     /**
@@ -218,12 +509,16 @@ class PangolinSyncService
             throw new PangolinApiException('Pangolin Organization ID is not configured.');
         }
 
+        if ($row->allocation_server_id === null || (int) $row->allocation_server_id !== (int) $row->server_id) {
+            throw new PangolinApiException('This allocation is no longer assigned to the server.');
+        }
+
         $allocationIp = $row->allocation_ip !== null ? trim((string) $row->allocation_ip) : null;
         $allocationPort = $row->allocation_port !== null ? (int) $row->allocation_port : null;
 
         if (!PangolinEndpoint::isValidAllocation($allocationIp, $allocationPort)) {
             throw new PangolinApiException(
-                'Server does not have a routable primary allocation IP and port (wildcards like 0.0.0.0 or :: cannot be targeted by Pangolin).'
+                'Allocation does not have a routable IP and port (wildcards like 0.0.0.0 or :: cannot be targeted by Pangolin).'
             );
         }
 
@@ -241,11 +536,6 @@ class PangolinSyncService
             );
         }
 
-        $proxyPort = $row->proxy_port !== null ? (int) $row->proxy_port : $allocationPort;
-        if ($proxyPort < 1 || $proxyPort > 65535) {
-            throw new PangolinApiException("Invalid Pangolin proxy port: {$proxyPort}.");
-        }
-
         $eggTags = $this->decodeEggTags($row->egg_tags);
         $defaultProtocol = (string) config('pangolin-sync.default_protocol', 'both');
         $protocols = EggTagResolver::resolveProtocols(
@@ -254,7 +544,7 @@ class PangolinSyncService
             defaultProtocol: $defaultProtocol,
         );
 
-        // If an egg's Pangolin tag was later removed while a subdomain already
+        // If an egg's Pangolin tag was later removed while a route already
         // exists, preserve its existing protocols (or fall back to default) so
         // we don't unexpectedly tear down a live resource on a tag edit.
         if ($protocols === null) {
@@ -264,10 +554,13 @@ class PangolinSyncService
             $protocols = $stored !== [] ? $stored : EggTagResolver::expandDefaultProtocol($defaultProtocol);
         }
 
-        $fqdn = PangolinEndpoint::buildFqdn(
-            (string) $row->name,
-            (string) config('pangolin-sync.domain_suffix'),
-        );
+        $label = trim((string) ($row->server_name ?? ''));
+        if ($label === '') {
+            $label = PangolinEndpoint::normalizeDomain((string) config('pangolin-sync.domain'));
+        }
+        if ($label === '') {
+            $label = 'Server #' . $row->server_id;
+        }
 
         $reconciler = new PangolinResourceReconciler($this->makeClient());
 
@@ -281,10 +574,10 @@ class PangolinSyncService
             desired: [
                 'org_id' => $orgId,
                 'site_id' => $siteId,
-                'fqdn' => $fqdn,
+                'label' => $label,
                 'target_ip' => $allocationIp,
                 'target_port' => $allocationPort,
-                'proxy_port' => $proxyPort,
+                'proxy_port' => $allocationPort,
                 'protocols' => $protocols,
             ],
         );

@@ -6,63 +6,38 @@ use App\Models\Server;
 use Filament\Actions\Action;
 use Filament\Actions\CreateAction;
 use Filament\Actions\DeleteAction;
-use Filament\Actions\EditAction;
-use Filament\Forms\Components\TextInput;
+use Filament\Forms\Components\Select;
 use Filament\Notifications\Notification;
 use Filament\Resources\RelationManagers\RelationManager;
 use Filament\Schemas\Schema;
 use Filament\Tables\Columns\TextColumn;
+use Filament\Tables\Columns\ToggleColumn;
 use Filament\Tables\Table;
 use Throwable;
-use ZiadAbdelati\PangolinSync\Models\PangolinSubdomain;
+use ZiadAbdelati\PangolinSync\Filament\Server\Resources\PangolinRoutes\PangolinRouteResource;
+use ZiadAbdelati\PangolinSync\Models\PangolinRoute;
 use ZiadAbdelati\PangolinSync\Services\PangolinSyncService;
 
-class PangolinSubdomainRelationManager extends RelationManager
+class PangolinRouteRelationManager extends RelationManager
 {
-    protected static string $relationship = 'pangolinSubdomains';
+    protected static string $relationship = 'pangolinRoutes';
 
     protected static ?string $title = 'Pangolin Proxy';
 
     public function form(Schema $schema): Schema
     {
         return $schema->components([
-            TextInput::make('name')
-                ->label(trans('pangolin-sync::strings.subdomain'))
+            Select::make('allocation_id')
+                ->label(trans('pangolin-sync::strings.allocation'))
+                ->helperText(trans('pangolin-sync::strings.allocation_help'))
+                ->options(function (): array {
+                    /** @var Server $server */
+                    $server = $this->getOwnerRecord();
+
+                    return PangolinRouteResource::availableAllocationOptions($server);
+                })
                 ->required()
-                ->maxLength(63)
-                ->regex('/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/')
-                ->dehydrateStateUsing(fn (?string $state) => $state !== null ? strtolower(trim($state)) : null)
-                ->helperText(trans('pangolin-sync::strings.subdomain_help'))
-                ->suffix(function () {
-                    $suffix = ltrim(trim((string) config('pangolin-sync.domain_suffix')), '.');
-
-                    return $suffix !== '' ? '.' . $suffix : '';
-                })
-                ->unique(ignoreRecord: true)
-                ->columnSpanFull(),
-            TextInput::make('proxy_port')
-                ->label(trans('pangolin-sync::strings.proxy_port'))
-                ->integer()
-                ->minValue(1)
-                ->maxValue(65535)
-                ->nullable()
-                ->placeholder(function () {
-                    /** @var Server $server */
-                    $server = $this->getOwnerRecord();
-                    $port = $server->allocation?->port;
-
-                    return $port !== null ? (string) $port : '';
-                })
-                ->helperText(function () {
-                    /** @var Server $server */
-                    $server = $this->getOwnerRecord();
-                    $port = $server->allocation?->port;
-
-                    return $port !== null
-                        ? trans('pangolin-sync::strings.proxy_port_help', ['port' => $port])
-                        : trans('pangolin-sync::strings.proxy_port_help_generic');
-                })
-                ->dehydrateStateUsing(fn ($state) => $state === '' || $state === null ? null : (int) $state)
+                ->native(false)
                 ->columnSpanFull(),
         ]);
     }
@@ -70,18 +45,26 @@ class PangolinSubdomainRelationManager extends RelationManager
     public function table(Table $table): Table
     {
         return $table
+            ->modifyQueryUsing(fn ($query) => $query->with(['allocation', 'server.egg']))
             ->columns([
-                TextColumn::make('name')
+                TextColumn::make('connect_address')
                     ->label(trans('pangolin-sync::strings.connect_address'))
-                    ->state(fn (PangolinSubdomain $record) => $record->connect_address)
+                    ->state(fn (PangolinRoute $record) => $record->connect_address)
                     ->copyable(),
+                TextColumn::make('role')
+                    ->label(trans('pangolin-sync::strings.allocation_role'))
+                    ->badge()
+                    ->state(fn (PangolinRoute $record) => $record->is_primary
+                        ? trans('pangolin-sync::strings.role_primary')
+                        : trans('pangolin-sync::strings.role_additional'))
+                    ->color(fn (PangolinRoute $record) => $record->is_primary ? 'info' : 'gray'),
                 TextColumn::make('synced_protocols')
                     ->label(trans('pangolin-sync::strings.protocols'))
                     ->badge()
-                    ->state(fn (PangolinSubdomain $record) => $record->protocols_label),
+                    ->state(fn (PangolinRoute $record) => $record->protocols_label),
                 TextColumn::make('resources')
                     ->label(trans('pangolin-sync::strings.resources'))
-                    ->state(function (PangolinSubdomain $record): string {
+                    ->state(function (PangolinRoute $record): string {
                         $parts = [];
                         if ($record->tcp_resource_id !== null) {
                             $parts[] = 'TCP #' . $record->tcp_resource_id;
@@ -95,20 +78,28 @@ class PangolinSubdomainRelationManager extends RelationManager
                 TextColumn::make('status')
                     ->label(trans('pangolin-sync::strings.status'))
                     ->badge()
-                    ->state(function (PangolinSubdomain $record): string {
+                    ->state(function (PangolinRoute $record): string {
                         if ($record->last_error !== null && $record->last_error !== '') {
                             return trans('pangolin-sync::strings.status_error');
                         }
 
+                        if (!$record->enabled) {
+                            return trans('pangolin-sync::strings.status_disabled');
+                        }
+
                         if ($record->tcp_resource_id !== null || $record->udp_resource_id !== null) {
-                            return trans('pangolin-sync::strings.status_synced');
+                            return trans('pangolin-sync::strings.status_active');
                         }
 
                         return trans('pangolin-sync::strings.status_pending');
                     })
-                    ->color(function (PangolinSubdomain $record): string {
+                    ->color(function (PangolinRoute $record): string {
                         if ($record->last_error !== null && $record->last_error !== '') {
                             return 'danger';
+                        }
+
+                        if (!$record->enabled) {
+                            return 'gray';
                         }
 
                         if ($record->tcp_resource_id !== null || $record->udp_resource_id !== null) {
@@ -117,26 +108,50 @@ class PangolinSubdomainRelationManager extends RelationManager
 
                         return 'warning';
                     })
-                    ->tooltip(fn (PangolinSubdomain $record) => $record->last_error),
+                    ->tooltip(fn (PangolinRoute $record) => $record->last_error),
+                ToggleColumn::make('enabled')
+                    ->label(trans('pangolin-sync::strings.enabled'))
+                    ->updateStateUsing(function (PangolinRoute $record, bool $state): bool {
+                        $record->skipAutoSync = true;
+                        $record->enabled = $state;
+                        $record->save();
+
+                        $this->syncRecordWithNotification($record, $state);
+
+                        return (bool) $record->refresh()->enabled;
+                    }),
             ])
             ->headerActions([
                 CreateAction::make()
-                    ->disabled(fn () => $this->getOwnerRecord()->pangolinSubdomains()->exists())
-                    ->successNotification(null)
-                    ->using(function (array $data): PangolinSubdomain {
+                    ->label(trans('pangolin-sync::strings.add_allocation'))
+                    ->createAnother(false)
+                    ->disabled(function (): bool {
                         /** @var Server $server */
                         $server = $this->getOwnerRecord();
 
-                        $record = new PangolinSubdomain();
+                        return PangolinRouteResource::availableAllocationOptions($server) === [];
+                    })
+                    ->successNotification(null)
+                    ->using(function (array $data): PangolinRoute {
+                        /** @var Server $server */
+                        $server = $this->getOwnerRecord();
+                        $allocationId = (int) ($data['allocation_id'] ?? 0);
+
+                        $available = PangolinRouteResource::availableAllocationOptions($server);
+                        if (!array_key_exists($allocationId, $available)) {
+                            throw new \InvalidArgumentException('Selected allocation is not available for this server.');
+                        }
+
+                        $record = new PangolinRoute();
                         $record->skipAutoSync = true;
                         $record->fill([
                             'server_id' => $server->id,
-                            'name' => $data['name'],
-                            'proxy_port' => $data['proxy_port'] ?? null,
+                            'allocation_id' => $allocationId,
+                            'enabled' => true,
                         ]);
                         $record->save();
 
-                        $this->syncRecordWithNotification($record);
+                        $this->syncRecordWithNotification($record, true);
 
                         return $record->refresh();
                     }),
@@ -145,20 +160,12 @@ class PangolinSubdomainRelationManager extends RelationManager
                 Action::make('resync')
                     ->label(trans('pangolin-sync::strings.resync'))
                     ->icon('tabler-refresh')
-                    ->action(fn (PangolinSubdomain $record) => $this->syncRecordWithNotification($record)),
-                EditAction::make()
-                    ->successNotification(null)
-                    ->using(function (PangolinSubdomain $record, array $data): PangolinSubdomain {
-                        $record->skipAutoSync = true;
-                        $record->fill($data);
-                        $record->save();
-
-                        $this->syncRecordWithNotification($record);
-
-                        return $record->refresh();
-                    }),
+                    ->visible(fn (PangolinRoute $record) => $record->enabled)
+                    ->action(fn (PangolinRoute $record) => $this->syncRecordWithNotification($record, true)),
                 DeleteAction::make()
-                    ->using(function (PangolinSubdomain $record): bool {
+                    ->label(trans('pangolin-sync::strings.remove'))
+                    ->visible(fn (PangolinRoute $record) => !$record->is_primary)
+                    ->using(function (PangolinRoute $record): bool {
                         $tcpId = $record->tcp_resource_id;
                         $udpId = $record->udp_resource_id;
 
@@ -183,13 +190,15 @@ class PangolinSubdomainRelationManager extends RelationManager
             ]);
     }
 
-    private function syncRecordWithNotification(PangolinSubdomain $record): void
+    private function syncRecordWithNotification(PangolinRoute $record, bool $enabled): void
     {
         try {
             app(PangolinSyncService::class)->syncById($record->id);
 
             Notification::make()
-                ->title(trans('pangolin-sync::strings.notifications.sync_succeeded'))
+                ->title($enabled
+                    ? trans('pangolin-sync::strings.notifications.sync_succeeded')
+                    : trans('pangolin-sync::strings.notifications.disabled_succeeded'))
                 ->success()
                 ->send();
         } catch (Throwable $e) {

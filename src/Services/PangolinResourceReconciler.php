@@ -8,14 +8,14 @@ use ZiadAbdelati\PangolinSync\Support\PangolinEndpoint;
 
 /**
  * Pure-PHP reconciler that brings Pangolin raw TCP/UDP resources and targets
- * into alignment with a Pelican server's desired state.
+ * into alignment with a Pelican allocation's desired state.
  */
 class PangolinResourceReconciler
 {
     public function __construct(private readonly PangolinApiClient $client) {}
 
     /**
-     * Reconcile a single server's Pangolin resources for the desired protocols.
+     * Reconcile a single allocation's Pangolin resources for the desired protocols.
      *
      * @param  array{
      *     tcp_resource_id: int|null,
@@ -26,7 +26,7 @@ class PangolinResourceReconciler
      * @param  array{
      *     org_id: string,
      *     site_id: int,
-     *     fqdn: string,
+     *     label: string,
      *     target_ip: string,
      *     target_port: int,
      *     proxy_port: int,
@@ -68,7 +68,7 @@ class PangolinResourceReconciler
             }
 
             $resourceName = PangolinEndpoint::buildResourceName(
-                $desired['fqdn'],
+                $desired['label'],
                 $protocol,
                 $desired['proxy_port'],
             );

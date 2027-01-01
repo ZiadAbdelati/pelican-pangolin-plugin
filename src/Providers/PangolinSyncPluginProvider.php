@@ -12,8 +12,8 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\ServiceProvider;
 use Throwable;
 use WeakMap;
-use ZiadAbdelati\PangolinSync\Filament\Admin\Resources\Servers\RelationManagers\PangolinSubdomainRelationManager;
-use ZiadAbdelati\PangolinSync\Models\PangolinSubdomain;
+use ZiadAbdelati\PangolinSync\Filament\Admin\Resources\Servers\RelationManagers\PangolinRouteRelationManager;
+use ZiadAbdelati\PangolinSync\Models\PangolinRoute;
 use ZiadAbdelati\PangolinSync\Services\HttpTransportInterface;
 use ZiadAbdelati\PangolinSync\Services\LaravelHttpTransport;
 use ZiadAbdelati\PangolinSync\Services\PangolinSyncService;
@@ -24,131 +24,204 @@ class PangolinSyncPluginProvider extends ServiceProvider
     {
         $this->app->bind(HttpTransportInterface::class, LaravelHttpTransport::class);
 
-        ServerResource::registerCustomRelations(PangolinSubdomainRelationManager::class);
+        ServerResource::registerCustomRelations(PangolinRouteRelationManager::class);
     }
 
     public function boot(): void
     {
-        // hasMany + unique(server_id) => effectively one Pangolin subdomain per server.
         Server::resolveRelationUsing(
-            'pangolinSubdomains',
-            fn (Server $server) => $server->hasMany(PangolinSubdomain::class, 'server_id', 'id'),
+            'pangolinRoutes',
+            fn (Server $server) => $server->hasMany(PangolinRoute::class, 'server_id', 'id'),
         );
 
-        // Re-sync when a server's primary allocation IP or port changes.
-        Allocation::saved(function (Allocation $allocation): void {
-            if ($allocation->server_id === null || !$allocation->wasChanged(['ip', 'port'])) {
+        // Automatically create and sync the primary allocation route when a
+        // new server is created with a Pangolin-tagged egg.
+        Server::created(function (Server $server): void {
+            if (!$this->tableExists()) {
                 return;
             }
 
-            if (
-                $this->hasSubdomain($allocation->server_id)
-                && DB::table('servers')
-                    ->where('id', $allocation->server_id)
-                    ->where('allocation_id', $allocation->id)
-                    ->exists()
-            ) {
-                $serverId = (int) $allocation->server_id;
-                DB::afterCommit(fn () => $this->syncServer($serverId));
-            }
+            $serverId = (int) $server->id;
+            DB::afterCommit(fn () => $this->ensurePrimaryRoute($serverId));
         });
 
-        // Re-sync when a server's primary allocation, node (Site ID), or egg (protocol tags) changes.
+        // Re-sync when a server's primary allocation, node (Site ID), egg
+        // (protocol tags), or name changes.
         Server::saved(function (Server $server): void {
-            if ($server->wasChanged(['allocation_id', 'node_id', 'egg_id']) && $this->hasSubdomain($server->id)) {
+            if ($server->wasRecentlyCreated || !$this->tableExists()) {
+                return;
+            }
+
+            if ($server->wasChanged(['allocation_id', 'node_id', 'egg_id', 'name'])) {
                 $serverId = (int) $server->id;
                 DB::afterCommit(fn () => $this->syncServer($serverId));
             }
         });
 
-        // Re-sync affected servers if an egg's tags change (e.g. pangolin -> pangolin-udp).
-        Egg::saved(function (Egg $egg): void {
-            if (!$egg->wasChanged('tags') || !$this->tableExists()) {
-                return;
-            }
-
-            $subdomainIds = DB::table('pangolin_subdomains')
-                ->join('servers', 'servers.id', '=', 'pangolin_subdomains.server_id')
-                ->where('servers.egg_id', $egg->id)
-                ->pluck('pangolin_subdomains.id');
-
-            if ($subdomainIds->isEmpty()) {
-                return;
-            }
-
-            $ids = $subdomainIds->map(static fn ($id): int => (int) $id)->all();
-
-            DB::afterCommit(function () use ($ids): void {
-                foreach ($ids as $id) {
-                    try {
-                        app(PangolinSyncService::class)->syncById($id);
-                    } catch (Throwable $e) {
-                        Log::error('[pangolin-sync] egg-tag resync failed: ' . $e->getMessage(), [
-                            'subdomain_id' => $id,
-                        ]);
-                        report($e);
-                    }
-                }
-            });
-        });
-
-        // Clean up Pangolin resources when a server is deleted. Because
-        // pangolin_subdomains.server_id uses ON DELETE CASCADE, the database
-        // removes the row without firing PangolinSubdomain::deleted. Capture
-        // the remote resource IDs in `deleting` and delete them after commit.
-        /** @var WeakMap<Server, array{tcp: int|null, udp: int|null}> $deletingResources */
-        $deletingResources = new WeakMap();
-
-        Server::deleting(function (Server $server) use ($deletingResources): void {
+        // Keep routes in sync when allocations are updated, unassigned, or reassigned.
+        Allocation::saved(function (Allocation $allocation): void {
             if (!$this->tableExists()) {
                 return;
             }
 
-            $row = DB::table('pangolin_subdomains')
-                ->where('server_id', $server->id)
+            $allocationId = (int) $allocation->id;
+            $serverId = $allocation->server_id !== null ? (int) $allocation->server_id : null;
+
+            if ($allocation->wasChanged('server_id')) {
+                DB::afterCommit(static function () use ($allocationId, $serverId): void {
+                    try {
+                        app(PangolinSyncService::class)->handleAllocationReassigned($allocationId, $serverId);
+                    } catch (Throwable $e) {
+                        Log::error('[pangolin-sync] allocation reassignment cleanup failed: ' . $e->getMessage(), [
+                            'allocation_id' => $allocationId,
+                            'server_id' => $serverId,
+                        ]);
+                        report($e);
+                    }
+                });
+
+                return;
+            }
+
+            if ($allocation->wasChanged(['ip', 'port'])) {
+                DB::afterCommit(static function () use ($allocationId, $serverId): void {
+                    try {
+                        app(PangolinSyncService::class)->syncForAllocation($allocationId, $serverId);
+                    } catch (Throwable $e) {
+                        Log::error('[pangolin-sync] allocation sync failed: ' . $e->getMessage(), [
+                            'allocation_id' => $allocationId,
+                            'server_id' => $serverId,
+                        ]);
+                        report($e);
+                    }
+                });
+            }
+        });
+
+        // Clean up Pangolin resources when an allocation row is deleted directly.
+        /** @var WeakMap<Allocation, array{tcp: int|null, udp: int|null}> $deletingAllocations */
+        $deletingAllocations = new WeakMap();
+
+        Allocation::deleting(function (Allocation $allocation) use ($deletingAllocations): void {
+            if (!$this->tableExists()) {
+                return;
+            }
+
+            $row = DB::table('pangolin_routes')
+                ->where('allocation_id', $allocation->id)
                 ->first(['tcp_resource_id', 'udp_resource_id']);
 
             if ($row !== null && ($row->tcp_resource_id !== null || $row->udp_resource_id !== null)) {
-                $deletingResources[$server] = [
+                $deletingAllocations[$allocation] = [
                     'tcp' => $row->tcp_resource_id !== null ? (int) $row->tcp_resource_id : null,
                     'udp' => $row->udp_resource_id !== null ? (int) $row->udp_resource_id : null,
                 ];
             }
         });
 
-        Server::deleted(function (Server $server) use ($deletingResources): void {
-            if (!isset($deletingResources[$server])) {
+        Allocation::deleted(function (Allocation $allocation) use ($deletingAllocations): void {
+            if (!isset($deletingAllocations[$allocation])) {
                 return;
             }
 
-            $ids = $deletingResources[$server];
-            unset($deletingResources[$server]);
+            $ids = $deletingAllocations[$allocation];
+            unset($deletingAllocations[$allocation]);
 
             DB::afterCommit(static function () use ($ids): void {
                 try {
                     app(PangolinSyncService::class)->deleteRemoteResources($ids['tcp'], $ids['udp']);
                 } catch (Throwable $e) {
-                    Log::error('[pangolin-sync] server-delete cleanup failed: ' . $e->getMessage(), $ids);
+                    Log::error('[pangolin-sync] allocation-delete cleanup failed: ' . $e->getMessage(), $ids);
                     report($e);
                 }
             });
         });
-    }
 
-    private function hasSubdomain(int $serverId): bool
-    {
-        if (!$this->tableExists()) {
-            return false;
-        }
+        // Re-sync affected servers (and auto-provision newly tagged eggs) when egg tags change.
+        Egg::saved(function (Egg $egg): void {
+            if (!$egg->wasChanged('tags') || !$this->tableExists()) {
+                return;
+            }
 
-        return PangolinSubdomain::where('server_id', $serverId)->exists();
+            $eggId = (int) $egg->id;
+
+            DB::afterCommit(static function () use ($eggId): void {
+                app(PangolinSyncService::class)->syncForEgg($eggId);
+            });
+        });
+
+        // Clean up all Pangolin resources when a server is deleted. Because
+        // pangolin_routes.server_id uses ON DELETE CASCADE, the database removes
+        // the rows without firing PangolinRoute::deleted. Capture the remote
+        // resource IDs in `deleting` and delete them after commit.
+        /** @var WeakMap<Server, list<array{tcp: int|null, udp: int|null}>> $deletingServers */
+        $deletingServers = new WeakMap();
+
+        Server::deleting(function (Server $server) use ($deletingServers): void {
+            if (!$this->tableExists()) {
+                return;
+            }
+
+            $rows = DB::table('pangolin_routes')
+                ->where('server_id', $server->id)
+                ->get(['tcp_resource_id', 'udp_resource_id']);
+
+            $pairs = [];
+
+            foreach ($rows as $row) {
+                if ($row->tcp_resource_id !== null || $row->udp_resource_id !== null) {
+                    $pairs[] = [
+                        'tcp' => $row->tcp_resource_id !== null ? (int) $row->tcp_resource_id : null,
+                        'udp' => $row->udp_resource_id !== null ? (int) $row->udp_resource_id : null,
+                    ];
+                }
+            }
+
+            if ($pairs !== []) {
+                $deletingServers[$server] = $pairs;
+            }
+        });
+
+        Server::deleted(function (Server $server) use ($deletingServers): void {
+            if (!isset($deletingServers[$server])) {
+                return;
+            }
+
+            $pairs = $deletingServers[$server];
+            unset($deletingServers[$server]);
+
+            DB::afterCommit(static function () use ($pairs): void {
+                $service = app(PangolinSyncService::class);
+
+                foreach ($pairs as $ids) {
+                    try {
+                        $service->deleteRemoteResources($ids['tcp'], $ids['udp']);
+                    } catch (Throwable $e) {
+                        Log::error('[pangolin-sync] server-delete cleanup failed: ' . $e->getMessage(), $ids);
+                        report($e);
+                    }
+                }
+            });
+        });
     }
 
     private function tableExists(): bool
     {
         static $tableExists = false;
 
-        return $tableExists ?: ($tableExists = Schema::hasTable('pangolin_subdomains'));
+        return $tableExists ?: ($tableExists = Schema::hasTable('pangolin_routes'));
+    }
+
+    private function ensurePrimaryRoute(int $serverId): void
+    {
+        try {
+            app(PangolinSyncService::class)->ensurePrimaryRouteForServer($serverId);
+        } catch (Throwable $e) {
+            Log::error('[pangolin-sync] primary route auto-provision failed: ' . $e->getMessage(), [
+                'server_id' => $serverId,
+            ]);
+            report($e);
+        }
     }
 
     private function syncServer(int $serverId): void

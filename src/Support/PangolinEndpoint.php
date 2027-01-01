@@ -15,33 +15,30 @@ final class PangolinEndpoint
         return $port !== null && $port >= 1 && $port <= 65535;
     }
 
-    public static function buildFqdn(string $subdomain, string $domainSuffix): string
+    public static function normalizeDomain(string $domain): string
     {
-        $label = strtolower(trim($subdomain));
-        $suffix = ltrim(trim($domainSuffix), '.');
+        $clean = strtolower(trim($domain));
+        $clean = preg_replace('#^https?://#', '', $clean) ?? $clean;
+        $clean = explode('/', $clean, 2)[0];
 
-        if ($label === '') {
-            return $suffix;
-        }
-
-        return $suffix !== '' ? $label . '.' . $suffix : $label;
+        return trim($clean, ". \t\n\r\0\x0B");
     }
 
-    public static function buildConnectAddress(string $subdomain, string $domainSuffix, ?int $proxyPort): string
+    public static function buildConnectAddress(string $domain, ?int $port): string
     {
-        $fqdn = self::buildFqdn($subdomain, $domainSuffix);
+        $host = self::normalizeDomain($domain);
 
-        if ($fqdn === '') {
-            return $proxyPort !== null ? (string) $proxyPort : '';
+        if ($host === '') {
+            return $port !== null ? ':' . $port : '';
         }
 
-        return $proxyPort !== null ? $fqdn . ':' . $proxyPort : $fqdn;
+        return $port !== null ? $host . ':' . $port : $host;
     }
 
-    public static function buildResourceName(string $fqdn, string $protocol, int $proxyPort): string
+    public static function buildResourceName(string $label, string $protocol, int $proxyPort): string
     {
         $suffix = sprintf(' (%s %d)', strtoupper($protocol), $proxyPort);
-        $base = trim($fqdn);
+        $base = trim($label);
 
         if ($base === '') {
             $base = 'pelican-server';
