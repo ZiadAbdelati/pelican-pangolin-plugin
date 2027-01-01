@@ -36,4 +36,14 @@ class PangolinApiException extends RuntimeException
     {
         return $this->statusCode === 404;
     }
+
+    public function isConflict(): bool
+    {
+        return $this->statusCode === 409;
+    }
+
+    public function isForbidden(): bool
+    {
+        return $this->statusCode === 403;
+    }
 }

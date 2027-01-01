@@ -31,6 +31,8 @@ class PangolinResourceReconciler
      *     target_port: int,
      *     proxy_port: int,
      *     protocols: list<'tcp'|'udp'>,
+     *     label_ids?: list<int>,
+     *     detach_label_ids?: list<int>,
      * }  $desired
      * @return array{
      *     tcp_resource_id: int|null,
@@ -52,6 +54,12 @@ class PangolinResourceReconciler
 
         $desiredProtocols = array_values(array_unique($desired['protocols']));
         sort($desiredProtocols);
+
+        $attachLabelIds = PangolinEndpoint::parseLabelIds($desired['label_ids'] ?? []);
+        $detachLabelIds = array_values(array_diff(
+            PangolinEndpoint::parseLabelIds($desired['detach_label_ids'] ?? []),
+            $attachLabelIds,
+        ));
 
         foreach (['tcp', 'udp'] as $protocol) {
             $resourceKey = $protocol . '_resource_id';
@@ -83,6 +91,8 @@ class PangolinResourceReconciler
                 targetPort: $desired['target_port'],
                 existingResourceId: $state[$resourceKey],
                 existingTargetId: $state[$targetKey],
+                attachLabelIds: $attachLabelIds,
+                detachLabelIds: $detachLabelIds,
             );
 
             $state[$resourceKey] = $resourceId;
@@ -124,6 +134,8 @@ class PangolinResourceReconciler
     }
 
     /**
+     * @param  list<int>  $attachLabelIds
+     * @param  list<int>  $detachLabelIds
      * @return array{0: int, 1: int} [resourceId, targetId]
      */
     private function syncProtocol(
@@ -136,6 +148,8 @@ class PangolinResourceReconciler
         int $targetPort,
         ?int $existingResourceId,
         ?int $existingTargetId,
+        array $attachLabelIds,
+        array $detachLabelIds,
     ): array {
         $resourceId = $existingResourceId;
         $targetId = $existingTargetId;
@@ -175,20 +189,22 @@ class PangolinResourceReconciler
                     mode: $protocol,
                     enabled: true,
                 );
+
+                $targetId = isset($target['targetId']) ? (int) $target['targetId'] : 0;
+                if ($targetId <= 0) {
+                    throw new PangolinApiException('Pangolin API did not return a valid targetId.');
+                }
+
+                $this->syncLabels($orgId, $resourceId, $attachLabelIds, []);
             } catch (Throwable $e) {
-                // Best-effort cleanup so we don't leave a targetless orphan resource behind.
+                // Best-effort cleanup so we don't leave a targetless or partially configured orphan behind.
                 try {
                     $this->client->deleteResource($resourceId);
                 } catch (Throwable) {
-                    // Ignore cleanup errors and surface the original target failure.
+                    // Ignore cleanup errors and surface the original failure.
                 }
 
                 throw $e;
-            }
-
-            $targetId = isset($target['targetId']) ? (int) $target['targetId'] : 0;
-            if ($targetId <= 0) {
-                throw new PangolinApiException('Pangolin API did not return a valid targetId.');
             }
 
             return [$resourceId, $targetId];
@@ -204,6 +220,8 @@ class PangolinResourceReconciler
                     mode: $protocol,
                     enabled: true,
                 );
+
+                $this->syncLabels($orgId, $resourceId, $attachLabelIds, $detachLabelIds);
 
                 return [$resourceId, $targetId];
             } catch (PangolinApiException $e) {
@@ -230,6 +248,23 @@ class PangolinResourceReconciler
             throw new PangolinApiException('Pangolin API did not return a valid targetId.');
         }
 
+        $this->syncLabels($orgId, $resourceId, $attachLabelIds, $detachLabelIds);
+
         return [$resourceId, $targetId];
+    }
+
+    /**
+     * @param  list<int>  $attachLabelIds
+     * @param  list<int>  $detachLabelIds
+     */
+    private function syncLabels(string $orgId, int $resourceId, array $attachLabelIds, array $detachLabelIds): void
+    {
+        foreach ($attachLabelIds as $labelId) {
+            $this->client->attachLabelToResource($orgId, $labelId, $resourceId);
+        }
+
+        foreach ($detachLabelIds as $labelId) {
+            $this->client->detachLabelFromResource($orgId, $labelId, $resourceId);
+        }
     }
 }

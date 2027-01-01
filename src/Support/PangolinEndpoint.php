@@ -89,4 +89,71 @@ final class PangolinEndpoint
 
         return $options;
     }
+
+    /**
+     * Format Pangolin `/v1/org/{orgId}/labels` items as Select options keyed by
+     * stringified numeric `labelId`.
+     *
+     * @param  list<array<string, mixed>>  $labels
+     * @return array<string, string>
+     */
+    public static function formatLabelOptions(array $labels): array
+    {
+        $options = [];
+
+        foreach ($labels as $label) {
+            $labelId = isset($label['labelId']) ? (int) $label['labelId'] : 0;
+            if ($labelId <= 0) {
+                continue;
+            }
+
+            $name = trim((string) ($label['name'] ?? ''));
+            $options[(string) $labelId] = $name !== ''
+                ? sprintf('%s (#%d)', $name, $labelId)
+                : 'Label #' . $labelId;
+        }
+
+        return $options;
+    }
+
+    /**
+     * Parse configured Pangolin label IDs from a comma-separated string or array.
+     *
+     * @return list<int>
+     */
+    public static function parseLabelIds(mixed $raw): array
+    {
+        $items = [];
+
+        if (is_array($raw)) {
+            $items = $raw;
+        } elseif (is_string($raw) && trim($raw) !== '') {
+            $items = preg_split('/[\s,;]+/', trim($raw)) ?: [];
+        }
+
+        $ids = [];
+
+        foreach ($items as $item) {
+            if (!is_int($item) && !(is_string($item) && ctype_digit(trim($item)))) {
+                continue;
+            }
+
+            $id = (int) trim((string) $item);
+            if ($id > 0) {
+                $ids[$id] = $id;
+            }
+        }
+
+        ksort($ids);
+
+        return array_values($ids);
+    }
+
+    /**
+     * Serialize Pangolin label IDs to a compact env-friendly CSV string.
+     */
+    public static function serializeLabelIds(mixed $raw): string
+    {
+        return implode(',', array_map('strval', self::parseLabelIds($raw)));
+    }
 }

@@ -16,6 +16,9 @@ class PangolinSyncService
     /** @var array<string, array{options: array<string, string>, error: string|null}> */
     private static array $siteOptionsCache = [];
 
+    /** @var array<string, array{options: array<string, string>, error: string|null}> */
+    private static array $labelOptionsCache = [];
+
     public function __construct(private readonly HttpTransportInterface $transport) {}
 
     public function makeClient(): PangolinApiClient
@@ -79,6 +82,60 @@ class PangolinSyncService
         return self::$siteOptionsCache[$cacheKey] = $result;
     }
 
+    /**
+     * Fetch Pangolin organization labels formatted as dropdown options
+     * (`labelId => name (#id)`). Falls back to configured credentials for any
+     * blank parameter and caches results for the current request.
+     *
+     * @return array{options: array<string, string>, error: string|null}
+     */
+    public function fetchLabelOptions(
+        ?string $apiUrl = null,
+        ?string $apiKey = null,
+        ?string $orgId = null,
+    ): array {
+        $resolvedUrl = rtrim(trim($apiUrl !== null && trim($apiUrl) !== '' ? $apiUrl : (string) config('pangolin-sync.api_url')), '/');
+        $resolvedKey = trim($apiKey !== null && trim($apiKey) !== '' ? $apiKey : (string) config('pangolin-sync.api_key'));
+        $resolvedOrg = trim($orgId !== null && trim($orgId) !== '' ? $orgId : (string) config('pangolin-sync.org_id'));
+
+        if ($resolvedUrl === '' || $resolvedKey === '' || $resolvedOrg === '') {
+            return ['options' => [], 'error' => null];
+        }
+
+        $cacheKey = hash('sha256', $resolvedUrl . "\0" . $resolvedKey . "\0" . $resolvedOrg);
+        if (isset(self::$labelOptionsCache[$cacheKey])) {
+            return self::$labelOptionsCache[$cacheKey];
+        }
+
+        try {
+            $client = new PangolinApiClient($resolvedUrl, $resolvedKey, $this->transport);
+            $labels = $client->listLabels($resolvedOrg);
+            $result = [
+                'options' => PangolinEndpoint::formatLabelOptions($labels),
+                'error' => null,
+            ];
+        } catch (PangolinApiException $e) {
+            $message = $e->getMessage();
+            if ($e->isForbidden()) {
+                $message .= ' Grant Label -> List Labels (and Attach/Detach Label) permissions to your API key to use resource labels.';
+            } elseif ($e->isNotFound()) {
+                $message .= ' Make sure you are using your Integration API URL (port 3003, e.g. https://api.example.com) and that flags.enable_integration_api is true.';
+            }
+
+            $result = [
+                'options' => [],
+                'error' => $message,
+            ];
+        } catch (Throwable $e) {
+            $result = [
+                'options' => [],
+                'error' => $e->getMessage(),
+            ];
+        }
+
+        return self::$labelOptionsCache[$cacheKey] = $result;
+    }
+
     public function isConfigured(): bool
     {
         $apiUrl = trim((string) config('pangolin-sync.api_url'));
@@ -134,6 +191,7 @@ class PangolinSyncService
      * and targets. When `enabled` is false, deletes any remote Pangolin resources
      * so the port is freed while keeping the route row disabled.
      *
+     * @param  list<int>  $detachLabelIds
      * @return array{
      *     tcp_resource_id: int|null,
      *     tcp_target_id: int|null,
@@ -143,7 +201,7 @@ class PangolinSyncService
      *     synced_protocols: string|null,
      * }
      */
-    public function syncById(int $routeId): array
+    public function syncById(int $routeId, array $detachLabelIds = []): array
     {
         $row = DB::table('pangolin_routes')
             ->join('servers', 'servers.id', '=', 'pangolin_routes.server_id')
@@ -198,7 +256,7 @@ class PangolinSyncService
                 return $cleared;
             }
 
-            $result = $this->reconcileRow($row);
+            $result = $this->reconcileRow($row, $detachLabelIds);
 
             DB::table('pangolin_routes')
                 ->where('id', $routeId)
@@ -459,9 +517,10 @@ class PangolinSyncService
      * Ensure primary routes exist for all tagged servers and reconcile every
      * active route against Pangolin. Used on settings save.
      *
+     * @param  list<int>  $detachLabelIds
      * @return array{total: int, synced: int, failed: int, errors: list<string>}
      */
-    public function syncAll(): array
+    public function syncAll(array $detachLabelIds = []): array
     {
         $this->provisionMissingPrimaryRoutes();
 
@@ -480,7 +539,7 @@ class PangolinSyncService
 
         foreach ($rows as $id) {
             try {
-                $this->syncById((int) $id);
+                $this->syncById((int) $id, $detachLabelIds);
                 $synced++;
             } catch (Throwable $e) {
                 $failed++;
@@ -548,6 +607,7 @@ class PangolinSyncService
     }
 
     /**
+     * @param  list<int>  $detachLabelIds
      * @return array{
      *     tcp_resource_id: int|null,
      *     tcp_target_id: int|null,
@@ -557,7 +617,7 @@ class PangolinSyncService
      *     synced_protocols: string,
      * }
      */
-    private function reconcileRow(object $row): array
+    private function reconcileRow(object $row, array $detachLabelIds = []): array
     {
         $orgId = trim((string) config('pangolin-sync.org_id'));
         if ($orgId === '') {
@@ -634,6 +694,8 @@ class PangolinSyncService
                 'target_port' => $allocationPort,
                 'proxy_port' => $allocationPort,
                 'protocols' => $protocols,
+                'label_ids' => PangolinEndpoint::parseLabelIds(config('pangolin-sync.label_ids')),
+                'detach_label_ids' => $detachLabelIds,
             ],
         );
     }

@@ -60,6 +60,7 @@ class PangolinSyncPlugin implements HasPluginSettings, Plugin
             'org_id' => config('pangolin-sync.org_id'),
             'site_id' => $siteId !== null ? (string) $siteId : null,
             'node_site_map' => NodeSiteResolver::toRepeaterState(config('pangolin-sync.node_site_map')),
+            'label_ids' => array_map('strval', PangolinEndpoint::parseLabelIds(config('pangolin-sync.label_ids'))),
             'domain' => config('pangolin-sync.domain'),
             'egg_tag' => config('pangolin-sync.egg_tag', 'pangolin'),
             'default_protocol' => config('pangolin-sync.default_protocol', 'both'),
@@ -126,6 +127,15 @@ class PangolinSyncPlugin implements HasPluginSettings, Plugin
                         ->required(),
                 ])
                 ->default(fn () => NodeSiteResolver::toRepeaterState(config('pangolin-sync.node_site_map'))),
+            Select::make('label_ids')
+                ->label(trans('pangolin-sync::strings.settings.label_ids'))
+                ->multiple()
+                ->searchable()
+                ->native(false)
+                ->options(fn (Get $get): array => $this->resolveLabelOptions($get))
+                ->placeholder(fn (Get $get): string => $this->resolveLabelPlaceholder($get))
+                ->helperText(fn (Get $get): string => $this->resolveLabelHelperText($get))
+                ->default(fn (): array => array_map('strval', PangolinEndpoint::parseLabelIds(config('pangolin-sync.label_ids')))),
             TextInput::make('domain')
                 ->label(trans('pangolin-sync::strings.settings.domain'))
                 ->helperText(trans('pangolin-sync::strings.settings.domain_help'))
@@ -163,6 +173,10 @@ class PangolinSyncPlugin implements HasPluginSettings, Plugin
         $nodeSiteMap = NodeSiteResolver::serializeMap(
             is_array($data['node_site_map'] ?? null) ? $data['node_site_map'] : [],
         );
+        $previousLabelIds = PangolinEndpoint::parseLabelIds(config('pangolin-sync.label_ids'));
+        $labelIds = PangolinEndpoint::serializeLabelIds($data['label_ids'] ?? []);
+        $newLabelIds = PangolinEndpoint::parseLabelIds($labelIds);
+        $removedLabelIds = array_values(array_diff($previousLabelIds, $newLabelIds));
 
         $domain = PangolinEndpoint::normalizeDomain((string) ($data['domain'] ?? ''));
         $eggTag = EggTagResolver::normalizeTag((string) ($data['egg_tag'] ?? ''));
@@ -177,6 +191,7 @@ class PangolinSyncPlugin implements HasPluginSettings, Plugin
             'PANGOLIN_ORG_ID' => $orgId,
             'PANGOLIN_SITE_ID' => $siteId !== null ? (string) $siteId : '',
             'PANGOLIN_NODE_SITE_MAP' => $nodeSiteMap,
+            'PANGOLIN_LABEL_IDS' => $labelIds,
             'PANGOLIN_DOMAIN' => $domain,
             'PANGOLIN_EGG_TAG' => $eggTag,
             'PANGOLIN_DEFAULT_PROTOCOL' => $defaultProtocol,
@@ -194,6 +209,7 @@ class PangolinSyncPlugin implements HasPluginSettings, Plugin
             'pangolin-sync.org_id' => $orgId,
             'pangolin-sync.site_id' => $siteId,
             'pangolin-sync.node_site_map' => $nodeSiteMap,
+            'pangolin-sync.label_ids' => $labelIds,
             'pangolin-sync.domain' => $domain,
             'pangolin-sync.egg_tag' => $eggTag,
             'pangolin-sync.default_protocol' => $defaultProtocol,
@@ -227,7 +243,7 @@ class PangolinSyncPlugin implements HasPluginSettings, Plugin
             return;
         }
 
-        $summary = $service->syncAll();
+        $summary = $service->syncAll($removedLabelIds);
 
         if ($summary['failed'] > 0) {
             Notification::make()
@@ -317,6 +333,63 @@ class PangolinSyncPlugin implements HasPluginSettings, Plugin
         }
 
         return trans('pangolin-sync::strings.settings.site_id_help');
+    }
+
+    /**
+     * @return array{options: array<string, string>, error: string|null}
+     */
+    private function fetchLabelsForForm(Get $get): array
+    {
+        $apiUrl = $get('api_url');
+        $apiKey = $get('api_key');
+        $orgId = $get('org_id');
+
+        return app(PangolinSyncService::class)->fetchLabelOptions(
+            is_string($apiUrl) ? $apiUrl : null,
+            is_string($apiKey) ? $apiKey : null,
+            is_string($orgId) ? $orgId : null,
+        );
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    private function resolveLabelOptions(Get $get): array
+    {
+        $fetched = $this->fetchLabelsForForm($get);
+        $options = $fetched['options'];
+
+        foreach (PangolinEndpoint::parseLabelIds(config('pangolin-sync.label_ids')) as $savedLabelId) {
+            if (!isset($options[(string) $savedLabelId])) {
+                $options[(string) $savedLabelId] = 'Label #' . $savedLabelId;
+            }
+        }
+
+        return $options;
+    }
+
+    private function resolveLabelPlaceholder(Get $get): string
+    {
+        $fetched = $this->fetchLabelsForForm($get);
+
+        if ($fetched['options'] !== []) {
+            return trans('pangolin-sync::strings.settings.label_ids_placeholder');
+        }
+
+        return trans('pangolin-sync::strings.settings.label_ids_placeholder_empty');
+    }
+
+    private function resolveLabelHelperText(Get $get): string
+    {
+        $fetched = $this->fetchLabelsForForm($get);
+
+        if ($fetched['error'] !== null) {
+            return trans('pangolin-sync::strings.settings.label_ids_load_error', [
+                'error' => $fetched['error'],
+            ]);
+        }
+
+        return trans('pangolin-sync::strings.settings.label_ids_help');
     }
 
     /**

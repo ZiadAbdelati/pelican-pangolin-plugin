@@ -55,6 +55,7 @@ Routes stay in sync automatically when an allocation's IP or port changes, an al
      - Sites: List Sites
      - Resources: Create, Update, Delete
      - Targets: Create, Update
+     - Labels (optional, only if you want resources tagged with a Pangolin label): List Labels, Attach Label, Detach Label
    - Copy the key immediately (Pangolin only displays it once).
    - Note your Organization ID (`orgId`), which is the org slug in your Pangolin dashboard URL (for example, `my-org` in `https://pangolin.example.com/my-org/...`).
 
@@ -128,6 +129,7 @@ Once you enter your API URL, API key, and Organization ID, the Default Pangolin 
 | Organization ID | `PANGOLIN_ORG_ID` | `my-org` | Your Pangolin `orgId` slug from the dashboard URL. |
 | Default Pangolin Site | `PANGOLIN_SITE_ID` | `Homelab (#1)` | Loaded from Pangolin once API credentials are entered. |
 | Per-node Site overrides | `PANGOLIN_NODE_SITE_MAP` | `2:5,3:8` | Optional Pelican node to Pangolin site picker for multi-node setups. |
+| Resource labels | `PANGOLIN_LABEL_IDS` | `pelican (#5)` | Optional Pangolin label(s) attached to every resource created or synced by the plugin. Create the label in Pangolin under Organization -> Labels first. |
 | Public domain | `PANGOLIN_DOMAIN` | `play.example.com` | Hostname shown with each proxied port (`play.example.com:8211`). |
 | Egg tag | `PANGOLIN_EGG_TAG` | `pangolin` | Base egg tag that enables syncing. Leave blank to match all eggs. |
 | Default protocol | `PANGOLIN_DEFAULT_PROTOCOL` | `both` | Used when an egg has only the base tag (`both`, `udp`, or `tcp`). |

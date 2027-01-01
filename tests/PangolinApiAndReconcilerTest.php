@@ -220,8 +220,8 @@ final class PangolinApiAndReconcilerTest extends TestCase
                     'site_id' => 999,
                     'label' => 'Palworld Server',
                     'target_ip' => '10.0.0.10',
-                    'target_port' => 7000,
-                    'proxy_port' => 7000,
+                    'target_port' => 8211,
+                    'proxy_port' => 8211,
                     'protocols' => ['udp'],
                 ],
             );
@@ -252,6 +252,168 @@ final class PangolinApiAndReconcilerTest extends TestCase
         $this->assertCount(2, $transport->requests);
         $this->assertSame('DELETE', $transport->requests[0]['method']);
         $this->assertSame('DELETE', $transport->requests[1]['method']);
+    }
+
+    public function test_lists_paginated_labels(): void
+    {
+        $pageOneLabels = array_map(
+            static fn (int $i): array => ['labelId' => $i, 'name' => "label-{$i}", 'color' => '#000000'],
+            range(1, 100),
+        );
+
+        $transport = new FakeTransport([
+            [
+                'status' => 200,
+                'body' => json_encode([
+                    'success' => true,
+                    'data' => [
+                        'labels' => $pageOneLabels,
+                        'pagination' => ['total' => 101, 'pageSize' => 100, 'page' => 1],
+                    ],
+                ]),
+            ],
+            [
+                'status' => 200,
+                'body' => json_encode([
+                    'success' => true,
+                    'data' => [
+                        'labels' => [['labelId' => 101, 'name' => 'pelican', 'color' => '#3b82f6']],
+                        'pagination' => ['total' => 101, 'pageSize' => 100, 'page' => 2],
+                    ],
+                ]),
+            ],
+        ]);
+
+        $client = new PangolinApiClient('https://api.example.com', 'k', $transport);
+        $labels = $client->listLabels('my-org');
+
+        $this->assertCount(101, $labels);
+        $this->assertSame('pelican', $labels[100]['name']);
+        $this->assertSame('https://api.example.com/v1/org/my-org/labels?pageSize=100&page=1', $transport->requests[0]['url']);
+        $this->assertSame('https://api.example.com/v1/org/my-org/labels?pageSize=100&page=2', $transport->requests[1]['url']);
+    }
+
+    public function test_attaches_labels_on_create_and_treats_409_as_idempotent(): void
+    {
+        $transport = new FakeTransport([
+            ['status' => 201, 'body' => json_encode(['success' => true, 'data' => ['resourceId' => 42]])],
+            ['status' => 201, 'body' => json_encode(['success' => true, 'data' => ['targetId' => 99]])],
+            ['status' => 200, 'body' => json_encode(['success' => true, 'data' => []])],
+            ['status' => 409, 'body' => json_encode(['error' => true, 'message' => 'Label already attached'])],
+        ]);
+
+        $reconciler = new PangolinResourceReconciler(
+            new PangolinApiClient('https://api.example.com', 'k', $transport),
+        );
+
+        $state = $reconciler->reconcile(
+            current: [
+                'tcp_resource_id' => null,
+                'tcp_target_id' => null,
+                'udp_resource_id' => null,
+                'udp_target_id' => null,
+            ],
+            desired: [
+                'org_id' => 'my-org',
+                'site_id' => 2,
+                'label' => 'Palworld Server',
+                'target_ip' => '10.0.0.10',
+                'target_port' => 8211,
+                'proxy_port' => 8211,
+                'protocols' => ['udp'],
+                'label_ids' => [5, 12],
+            ],
+        );
+
+        $this->assertSame(42, $state['udp_resource_id']);
+        $this->assertCount(4, $transport->requests);
+        $this->assertSame('PUT', $transport->requests[2]['method']);
+        $this->assertSame('https://api.example.com/v1/org/my-org/label/5/attach', $transport->requests[2]['url']);
+        $this->assertSame(['resourceId' => 42], $transport->requests[2]['body']);
+        $this->assertSame('PUT', $transport->requests[3]['method']);
+        $this->assertSame('https://api.example.com/v1/org/my-org/label/12/attach', $transport->requests[3]['url']);
+        $this->assertSame(['resourceId' => 42], $transport->requests[3]['body']);
+    }
+
+    public function test_detaches_removed_labels_on_update_and_ignores_404(): void
+    {
+        $transport = new FakeTransport([
+            ['status' => 200, 'body' => json_encode(['success' => true, 'data' => ['resourceId' => 20]])],
+            ['status' => 200, 'body' => json_encode(['success' => true, 'data' => ['targetId' => 200]])],
+            ['status' => 200, 'body' => json_encode(['success' => true, 'data' => []])],
+            ['status' => 404, 'body' => json_encode(['error' => true, 'message' => 'Not attached'])],
+        ]);
+
+        $reconciler = new PangolinResourceReconciler(
+            new PangolinApiClient('https://api.example.com', 'k', $transport),
+        );
+
+        $reconciler->reconcile(
+            current: [
+                'tcp_resource_id' => null,
+                'tcp_target_id' => null,
+                'udp_resource_id' => 20,
+                'udp_target_id' => 200,
+            ],
+            desired: [
+                'org_id' => 'org1',
+                'site_id' => 1,
+                'label' => 'Palworld Server',
+                'target_ip' => '10.0.0.10',
+                'target_port' => 8211,
+                'proxy_port' => 8211,
+                'protocols' => ['udp'],
+                'label_ids' => [7],
+                'detach_label_ids' => [5, 7],
+            ],
+        );
+
+        $this->assertCount(4, $transport->requests);
+        $this->assertSame('https://api.example.com/v1/org/org1/label/7/attach', $transport->requests[2]['url']);
+        $this->assertSame('https://api.example.com/v1/org/org1/label/5/detach', $transport->requests[3]['url']);
+        $this->assertSame(['resourceId' => 20], $transport->requests[3]['body']);
+    }
+
+    public function test_rolls_back_new_resource_when_label_attach_fails(): void
+    {
+        $transport = new FakeTransport([
+            ['status' => 201, 'body' => json_encode(['success' => true, 'data' => ['resourceId' => 60]])],
+            ['status' => 201, 'body' => json_encode(['success' => true, 'data' => ['targetId' => 61]])],
+            ['status' => 403, 'body' => json_encode(['error' => true, 'message' => 'Forbidden'])],
+            ['status' => 200, 'body' => json_encode(['success' => true, 'data' => null])],
+        ]);
+
+        $reconciler = new PangolinResourceReconciler(
+            new PangolinApiClient('https://api.example.com', 'k', $transport),
+        );
+
+        try {
+            $reconciler->reconcile(
+                current: [
+                    'tcp_resource_id' => null,
+                    'tcp_target_id' => null,
+                    'udp_resource_id' => null,
+                    'udp_target_id' => null,
+                ],
+                desired: [
+                    'org_id' => 'org1',
+                    'site_id' => 1,
+                    'label' => 'Palworld Server',
+                    'target_ip' => '10.0.0.10',
+                    'target_port' => 8211,
+                    'proxy_port' => 8211,
+                    'protocols' => ['udp'],
+                    'label_ids' => [5],
+                ],
+            );
+            $this->fail('Expected PangolinApiException to be thrown.');
+        } catch (PangolinApiException $e) {
+            $this->assertSame(403, $e->getStatusCode());
+        }
+
+        $this->assertCount(4, $transport->requests);
+        $this->assertSame('DELETE', $transport->requests[3]['method']);
+        $this->assertSame('https://api.example.com/v1/public-resource/60', $transport->requests[3]['url']);
     }
 }
 

@@ -8,6 +8,7 @@ return [
         ? (int) env('PANGOLIN_SITE_ID')
         : null,
     'node_site_map' => env('PANGOLIN_NODE_SITE_MAP', ''),
+    'label_ids' => env('PANGOLIN_LABEL_IDS', ''),
     'domain' => env('PANGOLIN_DOMAIN', ltrim((string) env('PANGOLIN_DOMAIN_SUFFIX', ''), '.')),
     'egg_tag' => env('PANGOLIN_EGG_TAG', 'pangolin'),
     'default_protocol' => env('PANGOLIN_DEFAULT_PROTOCOL', 'both'),

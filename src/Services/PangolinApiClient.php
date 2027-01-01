@@ -46,6 +46,81 @@ class PangolinApiClient
     }
 
     /**
+     * List labels in an organization (paginated up to 1,000 labels).
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function listLabels(string $orgId): array
+    {
+        $all = [];
+        $page = 1;
+        $pageSize = 100;
+        $maxPages = 10;
+
+        while ($page <= $maxPages) {
+            $path = sprintf(
+                '/org/%s/labels?pageSize=%d&page=%d',
+                rawurlencode($orgId),
+                $pageSize,
+                $page,
+            );
+            $data = $this->request('GET', $path);
+            $batch = is_array($data['labels'] ?? null) ? array_values($data['labels']) : [];
+
+            foreach ($batch as $item) {
+                if (is_array($item)) {
+                    $all[] = $item;
+                }
+            }
+
+            $total = isset($data['pagination']['total']) ? (int) $data['pagination']['total'] : count($all);
+            if ($batch === [] || count($all) >= $total || count($batch) < $pageSize) {
+                break;
+            }
+
+            $page++;
+        }
+
+        return $all;
+    }
+
+    /**
+     * Attach a label to a public resource. Treats 409 Conflict as already attached.
+     */
+    public function attachLabelToResource(string $orgId, int $labelId, int $resourceId): void
+    {
+        try {
+            $this->request(
+                'PUT',
+                '/org/' . rawurlencode($orgId) . '/label/' . $labelId . '/attach',
+                ['resourceId' => $resourceId],
+            );
+        } catch (PangolinApiException $e) {
+            if (!$e->isConflict()) {
+                throw $e;
+            }
+        }
+    }
+
+    /**
+     * Detach a label from a public resource. Treats 404 Not Found as already detached.
+     */
+    public function detachLabelFromResource(string $orgId, int $labelId, int $resourceId): void
+    {
+        try {
+            $this->request(
+                'PUT',
+                '/org/' . rawurlencode($orgId) . '/label/' . $labelId . '/detach',
+                ['resourceId' => $resourceId],
+            );
+        } catch (PangolinApiException $e) {
+            if (!$e->isNotFound()) {
+                throw $e;
+            }
+        }
+    }
+
+    /**
      * Create a raw TCP or UDP public resource in Pangolin.
      *
      * @return array<string, mixed>
