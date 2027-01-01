@@ -59,6 +59,16 @@ class PangolinSyncService
                 'options' => PangolinEndpoint::formatSiteOptions($sites),
                 'error' => null,
             ];
+        } catch (PangolinApiException $e) {
+            $message = $e->getMessage();
+            if ($e->isNotFound()) {
+                $message .= ' Make sure you are using your Integration API URL (port 3003, e.g. https://api.example.com) rather than the Pangolin dashboard URL, and that flags.enable_integration_api is true.';
+            }
+
+            $result = [
+                'options' => [],
+                'error' => $message,
+            ];
         } catch (Throwable $e) {
             $result = [
                 'options' => [],

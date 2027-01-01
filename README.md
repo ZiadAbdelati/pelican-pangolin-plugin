@@ -22,7 +22,33 @@ Routes stay in sync automatically when an allocation's IP or port changes, an al
 
    Both flags are required on self-hosted Pangolin instances. Without `enable_integration_api` the API endpoints return 404/disabled, and without `allow_raw_resources` Pangolin rejects TCP/UDP public resource creation.
 
-2. Create an Integration API key in the Pangolin web dashboard:
+2. Expose the Integration API through Traefik (self-hosted Pangolin serves the Integration API on port `3003`, separate from the dashboard). Point an `A` record such as `api.example.com` to your Pangolin VPS and add a router and service in `config/traefik/dynamic_config.yml`:
+
+   ```yaml
+   http:
+     routers:
+       int-api-router-redirect:
+         rule: "Host(`api.example.com`)"
+         service: int-api-service
+         entryPoints:
+           - web
+         middlewares:
+           - redirect-to-https
+       int-api-router:
+         rule: "Host(`api.example.com`)"
+         service: int-api-service
+         entryPoints:
+           - websecure
+         tls:
+           certResolver: letsencrypt
+     services:
+       int-api-service:
+         loadBalancer:
+           servers:
+             - url: "http://pangolin:3003"
+   ```
+
+3. Create an Integration API key in the Pangolin web dashboard:
 
    - Open Organization -> API Keys (or Server Admin -> API Keys for a root key) and click Create API Key.
    - Enable these permissions on the key:
@@ -32,9 +58,9 @@ Routes stay in sync automatically when an allocation's IP or port changes, an al
    - Copy the key immediately (Pangolin only displays it once).
    - Note your Organization ID (`orgId`), which is the org slug in your Pangolin dashboard URL (for example, `my-org` in `https://pangolin.example.com/my-org/...`).
 
-3. Point an `A` record for your public domain (for example, `play.example.com` or `example.com`) to your Pangolin server IP.
+4. Point an `A` record for your public domain (for example, `play.example.com` or `example.com`) to your Pangolin server IP.
 
-4. Pre-allocate a pool of game ports in Gerbil and Traefik. Traefik cannot open new listening entrypoints at runtime, so expose the port range you plan to assign in Pelican once:
+5. Pre-allocate a pool of game ports in Gerbil and Traefik. Traefik cannot open new listening entrypoints at runtime, so expose the port range you plan to assign in Pelican once:
 
    In `docker-compose.yml` under `gerbil` `ports:` (TCP and UDP can share the same port numbers):
 

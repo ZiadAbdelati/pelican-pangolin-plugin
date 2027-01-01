@@ -122,6 +122,8 @@ class PangolinRouteResource extends Resource
 
     private static function hasMatchingEggTag(Server $server): bool
     {
+        $server->loadMissing('egg');
+
         return EggTagResolver::matches(
             $server->egg?->tags,
             (string) config('pangolin-sync.egg_tag', 'pangolin'),

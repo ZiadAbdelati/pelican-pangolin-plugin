@@ -13,16 +13,47 @@ use Filament\Schemas\Schema;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Columns\ToggleColumn;
 use Filament\Tables\Table;
+use Illuminate\Database\Eloquent\Model;
 use Throwable;
 use ZiadAbdelati\PangolinSync\Filament\Server\Resources\PangolinRoutes\PangolinRouteResource;
 use ZiadAbdelati\PangolinSync\Models\PangolinRoute;
 use ZiadAbdelati\PangolinSync\Services\PangolinSyncService;
+use ZiadAbdelati\PangolinSync\Support\EggTagResolver;
 
+/**
+ * @method Server getOwnerRecord()
+ */
 class PangolinRouteRelationManager extends RelationManager
 {
     protected static string $relationship = 'pangolinRoutes';
 
     protected static ?string $title = 'Pangolin Proxy';
+
+    protected static string|\BackedEnum|null $icon = 'tabler-route';
+
+    public static function canViewForRecord(Model $ownerRecord, string $pageClass): bool
+    {
+        if (!parent::canViewForRecord($ownerRecord, $pageClass)) {
+            return false;
+        }
+
+        if (!$ownerRecord instanceof Server) {
+            return false;
+        }
+
+        return static::hasMatchingEggTag($ownerRecord)
+            || $ownerRecord->pangolinRoutes()->exists();
+    }
+
+    private static function hasMatchingEggTag(Server $server): bool
+    {
+        $server->loadMissing('egg');
+
+        return EggTagResolver::matches(
+            $server->egg?->tags,
+            (string) config('pangolin-sync.egg_tag', 'pangolin'),
+        );
+    }
 
     public function form(Schema $schema): Schema
     {
@@ -129,7 +160,8 @@ class PangolinRouteRelationManager extends RelationManager
                         /** @var Server $server */
                         $server = $this->getOwnerRecord();
 
-                        return PangolinRouteResource::availableAllocationOptions($server) === [];
+                        return (!static::hasMatchingEggTag($server) && !$server->pangolinRoutes()->exists())
+                            || PangolinRouteResource::availableAllocationOptions($server) === [];
                     })
                     ->successNotification(null)
                     ->using(function (array $data): PangolinRoute {
