@@ -1,79 +1,126 @@
-# Pangolin Sync for Pelican Panel
+# Pangolin Sync
 
-A [Pelican Panel](https://pelican.dev/) plugin that automatically exposes game server allocations through [Pangolin](https://pangolin.net/) raw TCP/UDP public resources using the Pangolin Integration API.
-
-Designed for non-HTTP game servers such as **Palworld**, **Valheim**, **Factorio**, **Satisfactory**, and **Terraria** where players connect with `yourdomain.com:<port>`.
+A [Pelican Panel](https://pelican.dev/) plugin that exposes game server allocations through [Pangolin](https://pangolin.net/) raw TCP/UDP public resources via the Pangolin Integration API. It is built for non-HTTP game servers like Palworld, Valheim, Factorio, Satisfactory, and Terraria, where players connect to `example.com:<port>`.
 
 ## How it works
 
-1. **Tag your game eggs** in Pelican with `pangolin` (or `pangolin-udp`, `pangolin-tcp`, `pangolin-both`) so protocol selection is 100% automatic.
-2. **Primary allocation auto-sync:** Whenever a server uses a tagged egg, the plugin automatically creates a Pangolin raw TCP and/or UDP public resource matching the server's primary allocation port and forwards it over your Pangolin Site (Newt) tunnel to the server's internal IP and port.
-3. **Server sidebar (`Pangolin Proxy`):** Displays the copyable `yourdomain.com:<port>` connect address, active protocols, sync status, an **Enabled** toggle (turning it off deletes the Pangolin resource to free the port while keeping the toggle state saved), and an **Add allocation** button to expose any additional allocations assigned to the server.
-4. **Automatic lifecycle sync:** Keeps Pangolin in sync when allocations change IP/port, are unassigned/deleted, servers switch primary allocation/node/egg/name, egg tags change, or servers are deleted.
+Tag a game egg in Pelican with `pangolin` (or a protocol-specific variant like `pangolin-udp`). When a server uses a tagged egg, the plugin creates a Pangolin raw TCP and/or UDP resource on the server's primary allocation port and points its target at the node's internal IP and port over your Pangolin site tunnel.
 
-## Prerequisites on your Pangolin instance
+Each tagged server gets a `Pangolin Proxy` page in the sidebar showing the copyable `domain:port` address, active protocols, and sync status. From there you can toggle any route on or off (turning a route off deletes the resource in Pangolin so the port is freed, while keeping the toggle state saved) and add or remove extra allocations assigned to the server.
 
-1. **Integration API & raw resources enabled** in your Pangolin `config.yml`:
+Routes stay in sync automatically when an allocation's IP or port changes, an allocation is unassigned or deleted, a server switches primary allocation, node, egg, or name, an egg's tags are edited, or a server is deleted.
+
+## Pangolin setup
+
+1. Enable the Integration API and raw resources in your Pangolin `config.yml`:
+
    ```yaml
    flags:
      enable_integration_api: true
      allow_raw_resources: true
    ```
-2. **An Integration API key** (Organization or Root key) created in Pangolin, plus your **Organization ID (`orgId`)** and **Site ID (`siteId`)**.
-3. **DNS record:** Point your public domain (e.g. `play.example.com` or `example.com`) `A` record to your Pangolin server IP.
-4. **Pre-allocated game ports in Gerbil & Traefik:** Because Traefik cannot open brand-new listening entrypoints dynamically at runtime, expose a pool of game ports matching your Pelican allocations once:
-   - In `docker-compose.yml` under `gerbil` `ports:` (TCP and UDP can share the same port range):
-     ```yaml
-     ports:
-       - 51820:51820/udp # Site tunnels (Newt)
-       - 21820:21820/udp # Client tunnels
-       - 443:443
-       - 80:80
-       - 7000-7020:7000-7020/tcp
-       - 7000-7020:7000-7020/udp
-     ```
-   - In `config/traefik/traefik_config.yml` under `entryPoints:`, add `tcp-<port>` and `udp-<port>` entries for each port in the pool:
-     ```yaml
-     entryPoints:
-       tcp-7000:
-         address: ":7000/tcp"
-       udp-7000:
-         address: ":7000/udp"
-       # ... through 7020
-     ```
-   - Open the port range on your VPS firewall (e.g., `sudo ufw allow 7000:7020/tcp && sudo ufw allow 7000:7020/udp`) and restart the Pangolin stack.
 
-## Egg tags & automatic protocol selection
+2. Create an Organization or Root Integration API key in Pangolin and note your Organization ID (`orgId`) and Site ID (`siteId`).
 
-Set the base egg tag in plugin settings (default: `pangolin`). Add one of these tags to any Pelican Egg:
+3. Point an `A` record for your public domain (for example, `play.example.com` or `example.com`) to your Pangolin server IP.
+
+4. Pre-allocate a pool of game ports in Gerbil and Traefik. Traefik cannot open new listening entrypoints at runtime, so expose the port range you plan to assign in Pelican once:
+
+   In `docker-compose.yml` under `gerbil` `ports:` (TCP and UDP can share the same port numbers):
+
+   ```yaml
+   ports:
+     - 51820:51820/udp # Site tunnels (Newt)
+     - 21820:21820/udp # Client tunnels
+     - 443:443
+     - 80:80
+     - 7000-7020:7000-7020/tcp
+     - 7000-7020:7000-7020/udp
+   ```
+
+   In `config/traefik/traefik_config.yml` under `entryPoints:`, add a `tcp-<port>` and/or `udp-<port>` entry for each port in the range:
+
+   ```yaml
+   entryPoints:
+     tcp-7000:
+       address: ":7000/tcp"
+     udp-7000:
+       address: ":7000/udp"
+     # ...through 7020
+   ```
+
+   Allow that port range through your VPS firewall or cloud security list (for example, TCP and UDP `7000-7020` ingress rules on Oracle Cloud, or `ufw allow 7000:7020/tcp` and `ufw allow 7000:7020/udp`), then restart the Pangolin stack.
+
+## Installation
+
+### Built-in installer (Import from URL)
+
+1. In Pelican, open Admin -> Plugins and click Import from URL.
+2. Paste the latest release archive URL:
+
+   ```text
+   https://github.com/ZiadAbdelati/pelican-pangolin-plugin/releases/latest/download/pangolin-sync.zip
+   ```
+
+3. Click Install. Pelican downloads the archive, runs the database migrations, and uses `update.json` for future updates.
+
+Do not use GitHub's "Source code (zip)" link. GitHub wraps source archives in a repository subfolder that Pelican rejects with a folder-name mismatch error.
+
+### Upload ZIP
+
+Download `pangolin-sync.zip` from the [Releases](https://github.com/ZiadAbdelati/pelican-pangolin-plugin/releases) page, open Admin -> Plugins -> Import in Pelican, upload the zip, and click Install.
+
+### Manual (CLI)
+
+Pelican expects the folder name to match `id` in `plugin.json` (`pangolin-sync`):
+
+```bash
+cd /var/www/pelican/plugins
+git clone https://github.com/ZiadAbdelati/pelican-pangolin-plugin.git pangolin-sync
+php artisan p:plugin:install   # select "pangolin-sync"
+```
+
+If Pelican runs in Docker, clone into the host directory mounted to `plugins/` and run `docker compose exec <panel-service> php artisan p:plugin:install`.
+
+## Configuration
+
+Open Admin -> Plugins -> Pangolin Sync -> Settings.
+
+| Setting | Env var | Example | Notes |
+| --- | --- | --- | --- |
+| Pangolin Integration API URL | `PANGOLIN_API_URL` | `https://api.example.com` | Base URL of your Pangolin Integration API. |
+| Pangolin API key | `PANGOLIN_API_KEY` | — | Organization or Root Integration API key (Bearer token). |
+| Organization ID | `PANGOLIN_ORG_ID` | `my-org` | Your Pangolin `orgId`. |
+| Default Pangolin Site ID | `PANGOLIN_SITE_ID` | `1` | Numeric ID of the default Newt/WireGuard site that reaches your nodes. |
+| Per-node Site ID overrides | `PANGOLIN_NODE_SITE_MAP` | `2:5,3:8` | Optional Pelican Node ID to Pangolin Site ID mapping. |
+| Public domain | `PANGOLIN_DOMAIN` | `play.example.com` | Hostname shown with each proxied port (`play.example.com:7000`). |
+| Egg tag | `PANGOLIN_EGG_TAG` | `pangolin` | Base egg tag that enables syncing. Leave blank to match all eggs. |
+| Default protocol | `PANGOLIN_DEFAULT_PROTOCOL` | `both` | Used when an egg has only the base tag (`both`, `udp`, or `tcp`). |
+
+Saving settings checks the Pangolin API connection, creates primary allocation routes for any existing tagged servers that do not have one yet, and syncs all active routes.
+
+## Egg tags
+
+Add one of these tags to a Pelican egg (assuming the default base tag `pangolin`):
 
 | Egg tag | Protocols created in Pangolin |
 | --- | --- |
 | `pangolin-udp` | UDP only (e.g. Palworld, Valheim) |
 | `pangolin-tcp` | TCP only |
 | `pangolin-both` or `pangolin-tcp-udp` (or both `-tcp` and `-udp`) | Separate TCP and UDP resources on the same port |
-| `pangolin` (base tag only) | Falls back to **Default protocol** setting (default: `TCP + UDP`) |
+| `pangolin` (base tag only) | Uses the Default protocol setting (`both` by default) |
 
-Leave the **Egg tag** setting blank to enable Pangolin Proxy for all eggs.
+Subusers need `allocation.read` to view the `Pangolin Proxy` page and `allocation.update` to toggle routes or add and remove allocations.
 
-## Installation
-
-Install directly from Pelican Panel (**Admin -> Plugins -> Install** using the release zip `pangolin-sync.zip`), or clone/extract into `plugins/pangolin-sync` and run migrations via Pelican's plugin installer.
-
-Then open **Admin -> Plugins -> Pangolin Sync -> Settings** and configure:
-
-- **Pangolin Integration API URL** (e.g. `https://api.example.com`)
-- **Pangolin API key** (Bearer token)
-- **Organization ID** (`orgId`)
-- **Default Pangolin Site ID** (and optional per-node `Node ID -> Site ID` overrides)
-- **Public domain** (e.g. `play.example.com` or `example.com`)
-- **Egg tag** (default `pangolin`) & **Default protocol**
-
-Saving settings tests the Pangolin API connection, automatically provisions primary allocation routes for existing tagged servers, and syncs all active routes.
-
-## Testing
+## Development
 
 ```bash
 composer install
 vendor/bin/phpunit --testdox
 ```
+
+The Filament UI, migrations, and Eloquent model hooks require a live Pelican panel to test.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
