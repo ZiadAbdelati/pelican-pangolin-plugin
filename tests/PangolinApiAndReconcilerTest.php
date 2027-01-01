@@ -40,8 +40,8 @@ final class PangolinApiAndReconcilerTest extends TestCase
                 'site_id' => 2,
                 'label' => 'Palworld Server',
                 'target_ip' => '10.0.0.10',
-                'target_port' => 7000,
-                'proxy_port' => 7000,
+                'target_port' => 8211,
+                'proxy_port' => 8211,
                 'protocols' => ['udp'],
             ],
         );
@@ -51,7 +51,7 @@ final class PangolinApiAndReconcilerTest extends TestCase
             'tcp_target_id' => null,
             'udp_resource_id' => 42,
             'udp_target_id' => 99,
-            'synced_proxy_port' => 7000,
+            'synced_proxy_port' => 8211,
             'synced_protocols' => 'udp',
         ], $state);
 
@@ -60,9 +60,9 @@ final class PangolinApiAndReconcilerTest extends TestCase
         $this->assertSame('https://api.example.com/v1/org/my-org/public-resource', $transport->requests[0]['url']);
         $this->assertSame('Bearer secret-key', $transport->requests[0]['headers']['Authorization']);
         $this->assertSame([
-            'name' => 'Palworld Server (UDP 7000)',
+            'name' => 'Palworld Server (UDP 8211)',
             'mode' => 'udp',
-            'proxyPort' => 7000,
+            'proxyPort' => 8211,
         ], $transport->requests[0]['body']);
 
         $this->assertSame('PUT', $transport->requests[1]['method']);
@@ -70,7 +70,7 @@ final class PangolinApiAndReconcilerTest extends TestCase
         $this->assertSame([
             'siteId' => 2,
             'ip' => '10.0.0.10',
-            'port' => 7000,
+            'port' => 8211,
             'mode' => 'udp',
             'enabled' => true,
         ], $transport->requests[1]['body']);
@@ -101,8 +101,8 @@ final class PangolinApiAndReconcilerTest extends TestCase
                 'site_id' => 5,
                 'label' => 'Valheim',
                 'target_ip' => '10.0.0.22',
-                'target_port' => 7001,
-                'proxy_port' => 7001,
+                'target_port' => 2456,
+                'proxy_port' => 2456,
                 'protocols' => ['tcp', 'udp'],
             ],
         );
@@ -147,8 +147,8 @@ final class PangolinApiAndReconcilerTest extends TestCase
                 'site_id' => 1,
                 'label' => 'Palworld Server',
                 'target_ip' => '10.0.0.10',
-                'target_port' => 7000,
-                'proxy_port' => 7000,
+                'target_port' => 8211,
+                'proxy_port' => 8211,
                 'protocols' => ['udp'],
             ],
         );
@@ -185,8 +185,8 @@ final class PangolinApiAndReconcilerTest extends TestCase
                 'site_id' => 1,
                 'label' => 'Palworld Server',
                 'target_ip' => '10.0.0.10',
-                'target_port' => 7000,
-                'proxy_port' => 7000,
+                'target_port' => 8211,
+                'proxy_port' => 8211,
                 'protocols' => ['udp'],
             ],
         );

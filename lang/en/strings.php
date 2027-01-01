@@ -40,7 +40,7 @@ return [
         'node_id_label' => 'Pelican Node',
         'site_id_label' => 'Pangolin Site',
         'domain' => 'Public domain',
-        'domain_help' => 'Hostname pointing to your Pangolin server IP, e.g. "play.example.com" or "example.com". Displayed alongside each proxied port (e.g. play.example.com:7000).',
+        'domain_help' => 'Hostname pointing to your Pangolin server IP, e.g. "play.example.com" or "example.com". Displayed alongside each proxied port (e.g. play.example.com:8211).',
         'egg_tag' => 'Egg tag',
         'egg_tag_help' => 'Eggs with this tag (or <tag>-udp, <tag>-tcp, <tag>-both) automatically proxy their primary allocation and show the Pangolin Proxy sidebar page. Leave blank to enable for all eggs.',
         'default_protocol' => 'Default protocol for base egg tag',

@@ -40,26 +40,23 @@ Routes stay in sync automatically when an allocation's IP or port changes, an al
 
    ```yaml
    ports:
-     - 51820:51820/udp # Site tunnels (Newt)
-     - 21820:21820/udp # Client tunnels
-     - 443:443
-     - 80:80
-     - 7000-7020:7000-7020/tcp
-     - 7000-7020:7000-7020/udp
+     # ...your existing Pangolin/Gerbil ports
+     - 8211-8220:8211-8220/tcp
+     - 8211-8220:8211-8220/udp
    ```
 
    In `config/traefik/traefik_config.yml` under `entryPoints:`, add a `tcp-<port>` and/or `udp-<port>` entry for each port in the range:
 
    ```yaml
    entryPoints:
-     tcp-7000:
-       address: ":7000/tcp"
-     udp-7000:
-       address: ":7000/udp"
-     # ...through 7020
+     tcp-8211:
+       address: ":8211/tcp"
+     udp-8211:
+       address: ":8211/udp"
+     # ...through 8220
    ```
 
-   Allow that port range through your VPS firewall or cloud security list (for example, TCP and UDP `7000-7020` ingress rules on Oracle Cloud, or `ufw allow 7000:7020/tcp` and `ufw allow 7000:7020/udp`), then restart the Pangolin stack.
+   Allow that port range through your VPS firewall and cloud security group, then restart the Pangolin stack.
 
 ## Installation
 
@@ -105,7 +102,7 @@ Once you enter your API URL, API key, and Organization ID, the Default Pangolin 
 | Organization ID | `PANGOLIN_ORG_ID` | `my-org` | Your Pangolin `orgId` slug from the dashboard URL. |
 | Default Pangolin Site | `PANGOLIN_SITE_ID` | `Homelab (#1)` | Loaded from Pangolin once API credentials are entered. |
 | Per-node Site overrides | `PANGOLIN_NODE_SITE_MAP` | `2:5,3:8` | Optional Pelican node to Pangolin site picker for multi-node setups. |
-| Public domain | `PANGOLIN_DOMAIN` | `play.example.com` | Hostname shown with each proxied port (`play.example.com:7000`). |
+| Public domain | `PANGOLIN_DOMAIN` | `play.example.com` | Hostname shown with each proxied port (`play.example.com:8211`). |
 | Egg tag | `PANGOLIN_EGG_TAG` | `pangolin` | Base egg tag that enables syncing. Leave blank to match all eggs. |
 | Default protocol | `PANGOLIN_DEFAULT_PROTOCOL` | `both` | Used when an egg has only the base tag (`both`, `udp`, or `tcp`). |
 
