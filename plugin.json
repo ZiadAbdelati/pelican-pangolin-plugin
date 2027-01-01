@@ -1,0 +1,16 @@
+{
+    "id": "pangolin-sync",
+    "name": "Pangolin Sync",
+    "author": "Ziad Abdelati",
+    "version": "1.0.0",
+    "description": "Maps a per-server subdomain and port to Pangolin raw TCP/UDP public resources via the Pangolin Integration API.",
+    "category": "plugin",
+    "url": "https://github.com/ZiadAbdelati/pelican-pangolin-plugin",
+    "update_url": "https://raw.githubusercontent.com/ZiadAbdelati/pelican-pangolin-plugin/main/update.json",
+    "namespace": "ZiadAbdelati\\PangolinSync",
+    "class": "PangolinSyncPlugin",
+    "panels": ["admin", "server"],
+    "api_version": 1,
+    "panel_version": null,
+    "composer_packages": null
+}

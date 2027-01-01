@@ -1,0 +1,22 @@
+{
+    "name": "ziadabdelati/pangolin-sync",
+    "description": "Pangolin Sync Pelican plugin (dev/test harness)",
+    "type": "library",
+    "license": "MIT",
+    "require": {
+        "php": ">=8.2"
+    },
+    "require-dev": {
+        "phpunit/phpunit": "^11.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "ZiadAbdelati\\PangolinSync\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "ZiadAbdelati\\PangolinSync\\Tests\\": "tests/"
+        }
+    }
+}
