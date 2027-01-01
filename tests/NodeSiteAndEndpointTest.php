@@ -15,6 +15,29 @@ final class NodeSiteAndEndpointTest extends TestCase
         $this->assertSame([1 => 4, 2 => 7, 3 => 8], $parsed);
         $this->assertSame('1:4,2:7,3:8', NodeSiteResolver::serializeMap($parsed));
         $this->assertSame(['1' => '4', '2' => '7', '3' => '8'], NodeSiteResolver::toFormState('3:8,1:4,2:7'));
+
+        $repeater = NodeSiteResolver::toRepeaterState('3:8,1:4');
+        $this->assertSame([
+            ['node_id' => '1', 'site_id' => '4'],
+            ['node_id' => '3', 'site_id' => '8'],
+        ], $repeater);
+        $this->assertSame('1:4,3:8', NodeSiteResolver::serializeMap($repeater));
+    }
+
+    public function test_formats_pangolin_site_options_for_dropdown(): void
+    {
+        $options = PangolinEndpoint::formatSiteOptions([
+            ['siteId' => 1, 'name' => 'Homelab', 'niceId' => 'homelab-site', 'online' => true],
+            ['siteId' => 2, 'name' => 'game-node', 'niceId' => 'game-node', 'online' => false],
+            ['siteId' => 3, 'name' => '', 'niceId' => 'edge-local'],
+            ['siteId' => 0, 'name' => 'Invalid'],
+        ]);
+
+        $this->assertSame([
+            '1' => 'Homelab (homelab-site, #1, online)',
+            '2' => 'game-node (#2, offline)',
+            '3' => 'edge-local (#3)',
+        ], $options);
     }
 
     public function test_resolves_node_override_or_default_site(): void

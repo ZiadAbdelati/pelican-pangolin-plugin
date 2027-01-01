@@ -52,4 +52,41 @@ final class PangolinEndpoint
 
         return $base . $suffix;
     }
+
+    /**
+     * Format Pangolin `/v1/org/{orgId}/sites` items as Select options keyed by
+     * stringified numeric `siteId`.
+     *
+     * @param  list<array<string, mixed>>  $sites
+     * @return array<string, string>
+     */
+    public static function formatSiteOptions(array $sites): array
+    {
+        $options = [];
+
+        foreach ($sites as $site) {
+            $siteId = isset($site['siteId']) ? (int) $site['siteId'] : 0;
+            if ($siteId <= 0) {
+                continue;
+            }
+
+            $name = trim((string) ($site['name'] ?? ''));
+            $niceId = trim((string) ($site['niceId'] ?? ''));
+            $label = $name !== '' ? $name : ($niceId !== '' ? $niceId : "Site #{$siteId}");
+
+            $meta = [];
+            if ($niceId !== '' && strcasecmp($niceId, $label) !== 0) {
+                $meta[] = $niceId;
+            }
+            $meta[] = '#' . $siteId;
+
+            if (array_key_exists('online', $site) && is_bool($site['online'])) {
+                $meta[] = $site['online'] ? 'online' : 'offline';
+            }
+
+            $options[(string) $siteId] = sprintf('%s (%s)', $label, implode(', ', $meta));
+        }
+
+        return $options;
+    }
 }

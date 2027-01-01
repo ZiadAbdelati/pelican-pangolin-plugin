@@ -2,7 +2,7 @@
     "id": "pangolin-sync",
     "name": "Pangolin Sync",
     "author": "Ziad Abdelati",
-    "version": "2.0.0",
+    "version": "2.1.0",
     "description": "Automatically syncs Pelican server allocations to Pangolin raw TCP/UDP public resources via the Pangolin Integration API.",
     "category": "plugin",
     "url": "https://github.com/ZiadAbdelati/pelican-pangolin-plugin",

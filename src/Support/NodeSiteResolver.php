@@ -5,10 +5,11 @@ namespace ZiadAbdelati\PangolinSync\Support;
 final class NodeSiteResolver
 {
     /**
-     * Parse a node-to-site map from either an env string ("2:5,3:8") or an
-     * associative array (as produced by Filament's KeyValue form component).
+     * Parse a node-to-site map from an env string ("2:5,3:8"), an associative
+     * array (['2' => '5']), or a Filament Repeater list
+     * ([['node_id' => '2', 'site_id' => '5']]).
      *
-     * @param  string|array<int|string, int|string>|null  $raw
+     * @param  string|array<int|string, mixed>|null  $raw
      * @return array<int, int> map of Pelican node_id => Pangolin siteId
      */
     public static function parseMap(string|array|null $raw): array
@@ -20,9 +21,15 @@ final class NodeSiteResolver
         $result = [];
 
         if (is_array($raw)) {
-            foreach ($raw as $nodeId => $siteId) {
-                $n = self::toPositiveInt($nodeId);
-                $s = self::toPositiveInt($siteId);
+            foreach ($raw as $key => $value) {
+                if (is_array($value)) {
+                    $n = self::toPositiveInt($value['node_id'] ?? null);
+                    $s = self::toPositiveInt($value['site_id'] ?? null);
+                } else {
+                    $n = self::toPositiveInt($key);
+                    $s = self::toPositiveInt($value);
+                }
+
                 if ($n !== null && $s !== null) {
                     $result[$n] = $s;
                 }
@@ -58,7 +65,7 @@ final class NodeSiteResolver
     /**
      * Serialize a node-to-site map into a compact .env-friendly string ("2:5,3:8").
      *
-     * @param  array<int|string, int|string>  $map
+     * @param  array<int|string, mixed>  $map
      */
     public static function serializeMap(array $map): string
     {
@@ -73,9 +80,9 @@ final class NodeSiteResolver
     }
 
     /**
-     * Convert a parsed map to string keys/values for Filament's KeyValue component.
+     * Convert a parsed map to string keys/values for KeyValue forms.
      *
-     * @param  string|array<int|string, int|string>|null  $raw
+     * @param  string|array<int|string, mixed>|null  $raw
      * @return array<string, string>
      */
     public static function toFormState(string|array|null $raw): array
@@ -90,10 +97,30 @@ final class NodeSiteResolver
     }
 
     /**
+     * Convert a parsed map to Filament Repeater rows.
+     *
+     * @param  string|array<int|string, mixed>|null  $raw
+     * @return list<array{node_id: string, site_id: string}>
+     */
+    public static function toRepeaterState(string|array|null $raw): array
+    {
+        $rows = [];
+
+        foreach (self::parseMap($raw) as $nodeId => $siteId) {
+            $rows[] = [
+                'node_id' => (string) $nodeId,
+                'site_id' => (string) $siteId,
+            ];
+        }
+
+        return $rows;
+    }
+
+    /**
      * Resolve the Pangolin siteId for a given Pelican node, falling back to the
      * global default siteId.
      *
-     * @param  string|array<int|string, int|string>|null  $nodeSiteMap
+     * @param  string|array<int|string, mixed>|null  $nodeSiteMap
      */
     public static function resolve(?int $nodeId, ?int $defaultSiteId, string|array|null $nodeSiteMap = null): ?int
     {

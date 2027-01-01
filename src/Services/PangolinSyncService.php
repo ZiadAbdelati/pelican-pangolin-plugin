@@ -13,6 +13,9 @@ use ZiadAbdelati\PangolinSync\Support\PangolinEndpoint;
 
 class PangolinSyncService
 {
+    /** @var array<string, array{options: array<string, string>, error: string|null}> */
+    private static array $siteOptionsCache = [];
+
     public function __construct(private readonly HttpTransportInterface $transport) {}
 
     public function makeClient(): PangolinApiClient
@@ -22,6 +25,48 @@ class PangolinSyncService
             apiKey: (string) config('pangolin-sync.api_key'),
             transport: $this->transport,
         );
+    }
+
+    /**
+     * Fetch Pangolin sites formatted as dropdown options (`siteId => label`).
+     * Falls back to configured credentials for any blank parameter and caches
+     * results for the duration of the current request.
+     *
+     * @return array{options: array<string, string>, error: string|null}
+     */
+    public function fetchSiteOptions(
+        ?string $apiUrl = null,
+        ?string $apiKey = null,
+        ?string $orgId = null,
+    ): array {
+        $resolvedUrl = rtrim(trim($apiUrl !== null && trim($apiUrl) !== '' ? $apiUrl : (string) config('pangolin-sync.api_url')), '/');
+        $resolvedKey = trim($apiKey !== null && trim($apiKey) !== '' ? $apiKey : (string) config('pangolin-sync.api_key'));
+        $resolvedOrg = trim($orgId !== null && trim($orgId) !== '' ? $orgId : (string) config('pangolin-sync.org_id'));
+
+        if ($resolvedUrl === '' || $resolvedKey === '' || $resolvedOrg === '') {
+            return ['options' => [], 'error' => null];
+        }
+
+        $cacheKey = hash('sha256', $resolvedUrl . "\0" . $resolvedKey . "\0" . $resolvedOrg);
+        if (isset(self::$siteOptionsCache[$cacheKey])) {
+            return self::$siteOptionsCache[$cacheKey];
+        }
+
+        try {
+            $client = new PangolinApiClient($resolvedUrl, $resolvedKey, $this->transport);
+            $sites = $client->listSites($resolvedOrg);
+            $result = [
+                'options' => PangolinEndpoint::formatSiteOptions($sites),
+                'error' => null,
+            ];
+        } catch (Throwable $e) {
+            $result = [
+                'options' => [],
+                'error' => $e->getMessage(),
+            ];
+        }
+
+        return self::$siteOptionsCache[$cacheKey] = $result;
     }
 
     public function isConfigured(): bool

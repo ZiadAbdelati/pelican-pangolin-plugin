@@ -5,12 +5,14 @@ namespace ZiadAbdelati\PangolinSync;
 use App\Contracts\Plugins\HasPluginSettings;
 use App\Traits\EnvironmentWriterTrait;
 use Filament\Contracts\Plugin;
-use Filament\Forms\Components\KeyValue;
+use Filament\Forms\Components\Repeater;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\TextInput;
 use Filament\Notifications\Notification;
 use Filament\Panel;
+use Filament\Schemas\Components\Utilities\Get;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\DB;
 use Throwable;
 use ZiadAbdelati\PangolinSync\Services\PangolinSyncService;
 use ZiadAbdelati\PangolinSync\Support\EggTagResolver;
@@ -50,12 +52,14 @@ class PangolinSyncPlugin implements HasPluginSettings, Plugin
      */
     public function getSettingsFormData(): array
     {
+        $siteId = config('pangolin-sync.site_id');
+
         return [
             'api_url' => config('pangolin-sync.api_url'),
             'api_key' => config('pangolin-sync.api_key'),
             'org_id' => config('pangolin-sync.org_id'),
-            'site_id' => config('pangolin-sync.site_id'),
-            'node_site_map' => NodeSiteResolver::toFormState(config('pangolin-sync.node_site_map')),
+            'site_id' => $siteId !== null ? (string) $siteId : null,
+            'node_site_map' => NodeSiteResolver::toRepeaterState(config('pangolin-sync.node_site_map')),
             'domain' => config('pangolin-sync.domain'),
             'egg_tag' => config('pangolin-sync.egg_tag', 'pangolin'),
             'default_protocol' => config('pangolin-sync.default_protocol', 'both'),
@@ -71,6 +75,7 @@ class PangolinSyncPlugin implements HasPluginSettings, Plugin
                 ->placeholder('https://api.example.com')
                 ->url()
                 ->required()
+                ->live(onBlur: true)
                 ->default(fn () => config('pangolin-sync.api_url')),
             TextInput::make('api_key')
                 ->label(trans('pangolin-sync::strings.settings.api_key'))
@@ -78,27 +83,49 @@ class PangolinSyncPlugin implements HasPluginSettings, Plugin
                 ->password()
                 ->revealable()
                 ->required(fn () => empty(config('pangolin-sync.api_key')))
+                ->live(onBlur: true)
                 ->default(fn () => config('pangolin-sync.api_key')),
             TextInput::make('org_id')
                 ->label(trans('pangolin-sync::strings.settings.org_id'))
                 ->helperText(trans('pangolin-sync::strings.settings.org_id_help'))
                 ->placeholder('my-org')
                 ->required()
+                ->live(onBlur: true)
                 ->default(fn () => config('pangolin-sync.org_id')),
-            TextInput::make('site_id')
+            Select::make('site_id')
                 ->label(trans('pangolin-sync::strings.settings.site_id'))
-                ->helperText(trans('pangolin-sync::strings.settings.site_id_help'))
-                ->placeholder('1')
-                ->integer()
-                ->minValue(1)
-                ->required()
-                ->default(fn () => config('pangolin-sync.site_id')),
-            KeyValue::make('node_site_map')
+                ->options(fn (Get $get): array => $this->resolveSiteOptions($get))
+                ->searchable()
+                ->native(false)
+                ->placeholder(fn (Get $get): string => $this->resolveSitePlaceholder($get))
+                ->helperText(fn (Get $get): string => $this->resolveSiteHelperText($get))
+                ->required(fn (Get $get): bool => $this->resolveSiteOptions($get) !== [])
+                ->default(function () {
+                    $siteId = config('pangolin-sync.site_id');
+
+                    return $siteId !== null ? (string) $siteId : null;
+                }),
+            Repeater::make('node_site_map')
                 ->label(trans('pangolin-sync::strings.settings.node_site_map'))
                 ->helperText(trans('pangolin-sync::strings.settings.node_site_map_help'))
-                ->keyLabel(trans('pangolin-sync::strings.settings.node_id_label'))
-                ->valueLabel(trans('pangolin-sync::strings.settings.site_id_label'))
-                ->default(fn () => NodeSiteResolver::toFormState(config('pangolin-sync.node_site_map'))),
+                ->addActionLabel(trans('pangolin-sync::strings.settings.add_node_override'))
+                ->defaultItems(0)
+                ->columns(2)
+                ->schema([
+                    Select::make('node_id')
+                        ->label(trans('pangolin-sync::strings.settings.node_id_label'))
+                        ->options(fn (): array => $this->pelicanNodeOptions())
+                        ->searchable()
+                        ->native(false)
+                        ->required(),
+                    Select::make('site_id')
+                        ->label(trans('pangolin-sync::strings.settings.site_id_label'))
+                        ->options(fn (Get $get): array => $this->resolveSiteOptions($get, '../../'))
+                        ->searchable()
+                        ->native(false)
+                        ->required(),
+                ])
+                ->default(fn () => NodeSiteResolver::toRepeaterState(config('pangolin-sync.node_site_map'))),
             TextInput::make('domain')
                 ->label(trans('pangolin-sync::strings.settings.domain'))
                 ->helperText(trans('pangolin-sync::strings.settings.domain_help'))
@@ -175,12 +202,25 @@ class PangolinSyncPlugin implements HasPluginSettings, Plugin
         $service = app(PangolinSyncService::class);
 
         try {
-            $service->verifyConnection();
+            $verification = $service->verifyConnection();
         } catch (Throwable $e) {
             Notification::make()
                 ->title(trans('pangolin-sync::strings.notifications.connection_failed'))
                 ->body($e->getMessage())
                 ->danger()
+                ->persistent()
+                ->send();
+
+            return;
+        }
+
+        if ($siteId === null && $nodeSiteMap === '') {
+            Notification::make()
+                ->title(trans('pangolin-sync::strings.notifications.connected_select_site'))
+                ->body(trans('pangolin-sync::strings.notifications.connected_select_site_body', [
+                    'sites' => $verification['sites'],
+                ]))
+                ->info()
                 ->persistent()
                 ->send();
 
@@ -213,5 +253,97 @@ class PangolinSyncPlugin implements HasPluginSettings, Plugin
             ]))
             ->success()
             ->send();
+    }
+
+    /**
+     * @return array{options: array<string, string>, error: string|null}
+     */
+    private function fetchSitesForForm(Get $get, string $prefix = ''): array
+    {
+        $apiUrl = $get($prefix . 'api_url');
+        $apiKey = $get($prefix . 'api_key');
+        $orgId = $get($prefix . 'org_id');
+
+        return app(PangolinSyncService::class)->fetchSiteOptions(
+            is_string($apiUrl) ? $apiUrl : null,
+            is_string($apiKey) ? $apiKey : null,
+            is_string($orgId) ? $orgId : null,
+        );
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    private function resolveSiteOptions(Get $get, string $prefix = ''): array
+    {
+        $fetched = $this->fetchSitesForForm($get, $prefix);
+        $options = $fetched['options'];
+
+        // Preserve any already-saved site IDs so a temporary Pangolin outage
+        // does not clear stored selections when opening the settings form.
+        $savedDefault = config('pangolin-sync.site_id');
+        if ($savedDefault !== null && !isset($options[(string) $savedDefault])) {
+            $options[(string) $savedDefault] = 'Site #' . $savedDefault;
+        }
+
+        foreach (NodeSiteResolver::parseMap(config('pangolin-sync.node_site_map')) as $mappedSiteId) {
+            if (!isset($options[(string) $mappedSiteId])) {
+                $options[(string) $mappedSiteId] = 'Site #' . $mappedSiteId;
+            }
+        }
+
+        return $options;
+    }
+
+    private function resolveSitePlaceholder(Get $get): string
+    {
+        $fetched = $this->fetchSitesForForm($get);
+
+        if ($fetched['options'] !== []) {
+            return trans('pangolin-sync::strings.settings.site_id_placeholder');
+        }
+
+        return trans('pangolin-sync::strings.settings.site_id_placeholder_empty');
+    }
+
+    private function resolveSiteHelperText(Get $get): string
+    {
+        $fetched = $this->fetchSitesForForm($get);
+
+        if ($fetched['error'] !== null) {
+            return trans('pangolin-sync::strings.settings.site_id_load_error', [
+                'error' => $fetched['error'],
+            ]);
+        }
+
+        return trans('pangolin-sync::strings.settings.site_id_help');
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    private function pelicanNodeOptions(): array
+    {
+        $options = [];
+
+        try {
+            $nodes = DB::table('nodes')->orderBy('id')->get(['id', 'name']);
+
+            foreach ($nodes as $node) {
+                $id = (string) $node->id;
+                $name = trim((string) ($node->name ?? ''));
+                $options[$id] = $name !== '' ? sprintf('%s (#%s)', $name, $id) : 'Node #' . $id;
+            }
+        } catch (Throwable) {
+            // Fall back to any stored node IDs below.
+        }
+
+        foreach (array_keys(NodeSiteResolver::parseMap(config('pangolin-sync.node_site_map'))) as $nodeId) {
+            if (!isset($options[(string) $nodeId])) {
+                $options[(string) $nodeId] = 'Node #' . $nodeId;
+            }
+        }
+
+        return $options;
     }
 }

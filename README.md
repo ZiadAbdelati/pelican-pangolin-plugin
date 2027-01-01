@@ -12,7 +12,7 @@ Routes stay in sync automatically when an allocation's IP or port changes, an al
 
 ## Pangolin setup
 
-1. Enable the Integration API and raw resources in your Pangolin `config.yml`:
+1. Enable both the Integration API and raw TCP/UDP resources in your Pangolin `config/config.yml`, then restart Pangolin:
 
    ```yaml
    flags:
@@ -20,7 +20,17 @@ Routes stay in sync automatically when an allocation's IP or port changes, an al
      allow_raw_resources: true
    ```
 
-2. Create an Organization or Root Integration API key in Pangolin and note your Organization ID (`orgId`) and Site ID (`siteId`).
+   Both flags are required on self-hosted Pangolin instances. Without `enable_integration_api` the API endpoints return 404/disabled, and without `allow_raw_resources` Pangolin rejects TCP/UDP public resource creation.
+
+2. Create an Integration API key in the Pangolin web dashboard:
+
+   - Open Organization -> API Keys (or Server Admin -> API Keys for a root key) and click Create API Key.
+   - Enable these permissions on the key:
+     - Sites: List Sites
+     - Resources: Create, Update, Delete
+     - Targets: Create, Update
+   - Copy the key immediately (Pangolin only displays it once).
+   - Note your Organization ID (`orgId`), which is the org slug in your Pangolin dashboard URL (for example, `my-org` in `https://pangolin.example.com/my-org/...`).
 
 3. Point an `A` record for your public domain (for example, `play.example.com` or `example.com`) to your Pangolin server IP.
 
@@ -86,13 +96,15 @@ If Pelican runs in Docker, clone into the host directory mounted to `plugins/` a
 
 Open Admin -> Plugins -> Pangolin Sync -> Settings.
 
+Once you enter your API URL, API key, and Organization ID, the Default Pangolin Site and Per-node Site overrides dropdowns load your Pangolin sites automatically by name (no manual `siteId` lookup required). You can also save credentials first and pick a site right after.
+
 | Setting | Env var | Example | Notes |
 | --- | --- | --- | --- |
 | Pangolin Integration API URL | `PANGOLIN_API_URL` | `https://api.example.com` | Base URL of your Pangolin Integration API. |
 | Pangolin API key | `PANGOLIN_API_KEY` | — | Organization or Root Integration API key (Bearer token). |
-| Organization ID | `PANGOLIN_ORG_ID` | `my-org` | Your Pangolin `orgId`. |
-| Default Pangolin Site ID | `PANGOLIN_SITE_ID` | `1` | Numeric ID of the default Newt/WireGuard site that reaches your nodes. |
-| Per-node Site ID overrides | `PANGOLIN_NODE_SITE_MAP` | `2:5,3:8` | Optional Pelican Node ID to Pangolin Site ID mapping. |
+| Organization ID | `PANGOLIN_ORG_ID` | `my-org` | Your Pangolin `orgId` slug from the dashboard URL. |
+| Default Pangolin Site | `PANGOLIN_SITE_ID` | `Homelab (#1)` | Loaded from Pangolin once API credentials are entered. |
+| Per-node Site overrides | `PANGOLIN_NODE_SITE_MAP` | `2:5,3:8` | Optional Pelican node to Pangolin site picker for multi-node setups. |
 | Public domain | `PANGOLIN_DOMAIN` | `play.example.com` | Hostname shown with each proxied port (`play.example.com:7000`). |
 | Egg tag | `PANGOLIN_EGG_TAG` | `pangolin` | Base egg tag that enables syncing. Leave blank to match all eggs. |
 | Default protocol | `PANGOLIN_DEFAULT_PROTOCOL` | `both` | Used when an egg has only the base tag (`both`, `udp`, or `tcp`). |
